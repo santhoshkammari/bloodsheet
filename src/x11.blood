@@ -50,6 +50,7 @@ pub struct Window {
     shm_seg: u32 = 0
     shm_px: u64 = 0
     shm_busy: bool = false
+    shm_new: bool = false
     next_id: u32 = 16
     pub w: i64
     pub h: i64
@@ -213,6 +214,7 @@ fn Window.reply(mut x: Window) -> Vec<u8> needs { os.C } fails { NoDisplay } {
 const WIN: u32 = 1
 const GC: u32 = 2
 
+/// Sets up and asks for the window; the framebuffer is attached while the first frame is drawn.
 fn Window.start(mut x: Window, title: str) needs { os.C } fails { NoDisplay } {
     x.ask_ext("MIT-SHM")
     x.ask_ext("BIG-REQUESTS")
@@ -254,7 +256,9 @@ fn Window.start(mut x: Window, title: str) needs { os.C } fails { NoDisplay } {
     x.req(101, 0, 8)
     x.keys_seq = x.seq
     x.out.push_bytes([x.min_code, x.max_code - x.min_code + 1, 0, 0])
+    // The server makes the window while the memory is mapped here.
     x.flush()
+    if x.shm_op != 0 { x.attach((x.w * x.h).to_u64()); x.flush() }
 }
 
 fn Window.property(mut x: Window, win: u32, name: u32, kind: u32, bits: u32, text: [u8]) {
@@ -295,7 +299,8 @@ pub fn Window.pointer(mut x: Window, shape: u8) {
     x.words([x.base + WIN, 0x4000, x.cursors[shape.to_u64()]])
 }
 
-fn Window.segment(mut x: Window, px: u64) needs { os.C } {
+/// A new shared framebuffer and the request that makes the server attach to it.
+fn Window.attach(mut x: Window, px: u64) needs { os.C } {
     if x.shm_at != 0 {
         x.req(x.shm_op, 2, 8)
         x.words([x.shm_seg])
@@ -308,10 +313,16 @@ fn Window.segment(mut x: Window, px: u64) needs { os.C } {
     if x.shm_id < 0 { x.shm_op = 0; return }
     x.shm_at = os.C.shmat(x.shm_id, 0, 0)
     x.shm_px = size
+    os.big_pages(x.shm_at, px * 4)
     x.shm_seg = x.id()
     x.req(x.shm_op, 1, 16)
     x.words([x.shm_seg, x.shm_id.to_u32(), 0])
-    // The server must attach before the segment is marked for removal: a round trip orders them.
+    x.shm_new = true
+}
+
+/// Waits until the server has attached, so that the segment can be marked for removal.
+fn Window.attached(mut x: Window) needs { os.C } {
+    x.shm_new = false
     x.req(43, 0, 4)
     x.flush()
     loop {
@@ -326,7 +337,8 @@ fn Window.segment(mut x: Window, px: u64) needs { os.C } {
 /// Shows a frame. The server answers with `Shown` once it has drawn it.
 pub fn Window.present(mut x: Window, px: Vec<u32>, w: i64, h: i64) needs { os.C } {
     let n = (w * h).to_u64()
-    if x.shm_op != 0 && n > x.shm_px { x.segment(n) }
+    if x.shm_op != 0 && n > x.shm_px { x.attach(n) }
+    if x.shm_new { x.attached() }
     if x.shm_op != 0 {
         let _ = os.C.put_pixels(x.shm_at, px.view_of(), n * 4)
         x.req(x.shm_op, 3, 40)

@@ -34,7 +34,7 @@ pub fn App.turn(mut a: App, move e: x11.Event) -> bool needs { os.C, std.sys.Fs 
         .Press { x, y, button, mods, time } => { a.held = mods; a.press(x, y, button, mods, time); true }
         .Release { x, y, button } => { if button != 1 { return false }; let c = a.held.ctrl; a.released(x, y, c); true }
         .Motion { x, y, held } => a.moved(x, y, held)
-        .Resize { w, h } => { a.p.c = gfx.Canvas.new(std.num.max(w, 320), std.num.max(h, 240)); a.shut(); true }
+        .Resize { w, h } => { a.p.c = gfx.screen(std.num.max(w, 320), std.num.max(h, 240)); a.shut(); true }
         .Expose => true
         .Shown => { if a.once { let _ = os.write_all(1, "shown\n"); a.quit = true }; false }
         .Paste { text } => { a.pasted(text); true }

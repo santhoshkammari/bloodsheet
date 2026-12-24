@@ -17,6 +17,18 @@ pub extern service C {
     fn shmdt(at: u64) -> i32 = "shmdt"
     fn shmctl(id: i32, cmd: i32, buf: u64) -> i32 = "shmctl"
     fn put_pixels(to: u64, @ptr from: [u32], n: u64) -> u64 = "memcpy"
+    fn address(@ptr of: [u32], @ptr same: [u32], n: u64) -> u64 = "memcpy"
+    fn madvise(at: u64, n: u64, advice: i32) -> i32 = "madvise"
+}
+
+/// Asks for 2 MB pages over the whole ones in a block about to be filled, and maps them now:
+/// two page faults instead of a thousand. A kernel that will not is no harm.
+pub fn big_pages(at: u64, n: u64) needs { C } {
+    let from = (at + 4095) / 4096 * 4096
+    let to = (at + n) / 4096 * 4096
+    if at == 0 || to <= from { return }
+    let _ = C.madvise(from, to - from, 14)
+    let _ = C.madvise(from, to - from, 23)
 }
 
 /// Opens a file for block reads. Returns -1 when it cannot.

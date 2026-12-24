@@ -1,0 +1,53 @@
+/// Glyphs and icons drawn ahead of time, so that the first frame does not rasterise any.
+/// Layout, all little-endian: ink length and ink, glyph count and glyphs, layer count and layers,
+/// icon count and icons.
+namespace ui
+
+fn put_glyph(mut out: Vec<u8>, g: font.Glyph) {
+    out.push_u32_le(g.at.to_u32())
+    for v in [g.w, g.h, g.left, g.top] { out.push_u16_le((v + 32768).to_u16()) }
+    out.push_u64_le(g.adv.to_bits())
+}
+
+/// Draws every tab once and packs what that made.
+pub fn App.pack(mut a: App) -> Vec<u8> needs { os.C, std.sys.Fs } {
+    for t in [Cmd.Insert, .Formulas, .Data, .View, .Home] { a.tab = t; a.draw() }
+    let st = a.style(a.b.looks[0], 1.0)
+    for c in 32..127u32 { for sub in 0..4u64 { let _ = a.p.fs.glyph(st, c, sub) } }
+    let out: Vec<u8> = []
+    out.push_u32_le(a.p.fs.ink.len().to_u32())
+    out.push_bytes(a.p.fs.ink.view_of())
+    out.push_u32_le(a.p.fs.cache.len().to_u32())
+    for k in a.p.fs.cache.keys() { if a.p.fs.cache.lookup(k) is .Some(g) { out.push_u64_le(k); put_glyph(mut out, g) } }
+    out.push_u32_le(a.p.layers.len().to_u32())
+    for l in a.p.layers { out.push_u32_le(l.color); put_glyph(mut out, l.g) }
+    out.push_u32_le(a.p.baked.len().to_u32())
+    for k in a.p.baked.keys() { let v = a.p.baked.lookup(k) ?? (0, 0); out.push_u32_le(k); out.push_u32_le(v.0.to_u32()); out.push_u32_le(v.1.to_u32()) }
+    out
+}
+
+/// Reads what `pack` made.
+struct Pack { d: view [u8], at: u64 = 0 }
+fn Pack.int(mut p: Pack, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v |= p.d[p.at + i].to_u64() << (i * 8) }
+    p.at += n
+    v
+}
+fn Pack.glyph(mut p: Pack) -> font.Glyph {
+    let at = p.int(4)
+    let w = p.int(2).to_i64() - 32768
+    let h = p.int(2).to_i64() - 32768
+    let left = p.int(2).to_i64() - 32768
+    let top = p.int(2).to_i64() - 32768
+    font.Glyph { at, w, h, left, top, adv: std.f64.from_bits(p.int(8)) }
+}
+pub fn Pen.thaw(mut pen: Pen, d: [u8]) {
+    let p = Pack { d }
+    let n = p.int(4)
+    pen.fs.ink = d[4..4 + n].to_vec()
+    p.at += n
+    for _ in 0..p.int(4) { let k = p.int(8); pen.fs.cache.insert(k, p.glyph()) }
+    for _ in 0..p.int(4) { let color = p.int(4).to_u32(); pen.layers.push(Layer { color, g: p.glyph() }) }
+    for _ in 0..p.int(4) { let k = p.int(4).to_u32(); let a = p.int(4); pen.baked.insert(k, (a, p.int(4))) }
+}
