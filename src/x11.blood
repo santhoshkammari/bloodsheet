@@ -1,0 +1,510 @@
+/// The X11 protocol, spoken directly over the display socket: one window, one shared framebuffer.
+namespace x11
+
+pub struct NoDisplay { why: str }
+
+@derive(Copy, Eq)
+pub struct Mods { shift: bool, ctrl: bool, alt: bool }
+
+pub enum Event {
+    Key { sym: u32, ch: u32, mods: Mods }
+    Press { x: i64, y: i64, button: u8, mods: Mods, time: u32 }
+    Release { x: i64, y: i64, button: u8 }
+    Motion { x: i64, y: i64, held: bool }
+    Resize { w: i64, h: i64 }
+    Expose
+    Shown
+    Paste { text: str }
+    Close
+}
+
+/// Atoms interned at start, in the order they are asked for.
+const NAMES: [str; 13] = [
+    "WM_PROTOCOLS", "WM_DELETE_WINDOW", "_NET_WM_NAME", "UTF8_STRING", "CLIPBOARD", "TARGETS", "INCR"
+    "BLOODSHEET_PASTE", "_NET_WM_ICON", "WM_CLASS", "_NET_WM_PID", "text/plain;charset=utf-8", "_NET_WM_STATE"
+]
+
+pub struct Window {
+    fd: i32
+    seq: u16 = 0
+    out: Vec<u8> = []
+    inbox: Vec<u8> = []
+    events: std.VecDeque<Event> = std.VecDeque.new()
+    base: u32
+    root: u32
+    visual: u32
+    depth: u8
+    pub screen_w: i64
+    pub screen_h: i64
+    max_req: u64
+    per_code: u64 = 0
+    min_code: u8
+    max_code: u8
+    keys_seq: u16 = 0
+    keys: Vec<u32> = []
+    atoms: Vec<u32> = []
+    shm_op: u8 = 0
+    shm_event: u8 = 0
+    shm_id: i32 = -1
+    shm_at: u64 = 0
+    shm_seg: u32 = 0
+    shm_px: u64 = 0
+    shm_busy: bool = false
+    next_id: u32 = 16
+    pub w: i64
+    pub h: i64
+    clip: str = ""
+    pub owns_clip: bool = false
+    incoming: Vec<u8> = []
+    incr: bool = false
+    cursor: u8 = 0
+    cursors: Vec<u32> = []
+    stamp: u32 = 0
+}
+
+@inline fn u16_le(b: [u8], at: u64) -> u16 { b[at].to_u16() | (b[at + 1].to_u16() << 8) }
+@inline fn u32_le(b: [u8], at: u64) -> u32 { u16_le(b, at).to_u32() | (u16_le(b, at + 2).to_u32() << 16) }
+@inline fn i16_le(b: [u8], at: u64) -> i64 { u16_le(b, at).to_i16().to_i64() }
+
+/// The MIT-MAGIC-COOKIE-1 for a display number, or nothing.
+fn cookie(auth: [u8], number: str) -> Vec<u8> {
+    let at: u64 = 0
+    while at + 2 < auth.len() {
+        at += 2
+        let parts: Vec<(u64, u64)> = []
+        for _ in 0..4 {
+            if at + 2 > auth.len() { return [] }
+            let n = (auth[at].to_u64() << 8) | auth[at + 1].to_u64()
+            if at + 2 + n > auth.len() { return [] }
+            parts.push((at + 2, at + 2 + n))
+            at += 2 + n
+        }
+        let num = auth[parts[1].0..parts[1].1]
+        let want: [u8] = number
+        if (num.len() == 0 || num.eq(want)) && auth[parts[2].0..parts[2].1].eq(b"MIT-MAGIC-COOKIE-1") {
+            return auth[parts[3].0..parts[3].1].to_vec()
+        }
+    }
+    []
+}
+
+fn pad(mut b: Vec<u8>) { while b.len() % 4 != 0 { b.push(0) } }
+
+fn read_full(fd: i32, mut b: Vec<u8>, n: u64) -> bool needs { os.C } {
+    let from = b.len()
+    b.resize_u8(from + n, 0)
+    let got: u64 = 0
+    while got < n {
+        let k = os.C.read(fd, mut b.slice_mut(from + got, from + n))
+        if k <= 0 { return false }
+        got += k.to_u64()
+    }
+    true
+}
+
+pub fn Window.open(display: str, auth: [u8], title: str, w: i64, h: i64) -> Window needs { os.C } fails { NoDisplay } {
+    let colon = display.rfind(":") catch { _ => fail NoDisplay { why: "DISPLAY is not set" } }
+    let tail: view str = display[colon + 1..display.len]
+    let dot = tail.find(".") ?? tail.len
+    let number = tail[0..dot].clone()
+    let fd = os.C.socket(1, 0x80001, 0)
+    let addr: Vec<u8> = [1, 0]
+    addr.push_str("/tmp/.X11-unix/X$number")
+    addr.push(0)
+    if os.C.connect(fd, addr.view_of(), addr.len().to_u32()) < 0 { fail NoDisplay { why: "cannot connect to X display $display" } }
+    let key = cookie(auth, number)
+    let hello: Vec<u8> = [0x6c, 0, 11, 0, 0, 0]
+    hello.push_u16_le(if key.len() > 0 { 18 } else { 0 })
+    hello.push_u16_le(key.len().to_u16())
+    hello.push_u16_le(0)
+    if key.len() > 0 {
+        hello.push_str("MIT-MAGIC-COOKIE-1")
+        pad(mut hello)
+        hello.push_bytes(key.view_of())
+        pad(mut hello)
+    }
+    let _ = os.C.write(fd, hello.view_of())
+    let s: Vec<u8> = []
+    if !read_full(fd, mut s, 8) || s[0] != 1 { fail NoDisplay { why: "the X server refused the connection" } }
+    let rest = u16_le(s, 6).to_u64() * 4
+    if !read_full(fd, mut s, rest) { fail NoDisplay { why: "short X setup reply" } }
+    let vendor = u16_le(s, 24).to_u64()
+    let formats = s[29].to_u64()
+    let sc = 40 + (vendor + 3) / 4 * 4 + formats * 8
+    let win = Window {
+        fd, base: u32_le(s, 12), root: u32_le(s, sc), visual: u32_le(s, sc + 32), depth: s[sc + 38]
+        screen_w: u16_le(s, sc + 20).to_i64(), screen_h: u16_le(s, sc + 22).to_i64()
+        max_req: u16_le(s, 26).to_u64() * 4, min_code: s[34], max_code: s[35], w, h
+    }
+    win.start(title)?
+    win
+}
+
+/// Begins a request; `len` is the whole request in bytes.
+fn Window.req(mut x: Window, op: u8, arg: u8, len: u64) {
+    x.seq = x.seq.wrapping_add(1)
+    x.out.push(op)
+    x.out.push(arg)
+    let words = (len + 3) / 4
+    if words > 0xffff {
+        x.out.push_u16_le(0)
+        x.out.push_u32_le((words + 1).to_u32())
+    } else {
+        x.out.push_u16_le(words.to_u16())
+    }
+}
+
+fn Window.words(mut x: Window, ws: [u32]) { for w in ws { x.out.push_u32_le(w) } }
+
+pub fn Window.flush(mut x: Window) needs { os.C } {
+    let at: u64 = 0
+    while at < x.out.len() {
+        let k = os.C.write(x.fd, x.out.view_of()[at..x.out.len()])
+        if k <= 0 { break }
+        at += k.to_u64()
+    }
+    x.out.clear()
+}
+
+fn Window.id(mut x: Window) -> u32 {
+    x.next_id += 1
+    x.base + x.next_id
+}
+
+fn Window.ask_ext(mut x: Window, name: str) {
+    x.req(98, 0, 8 + name.len)
+    x.out.push_u16_le(name.len.to_u16())
+    x.out.push_u16_le(0)
+    x.out.push_str(name)
+    pad(mut x.out)
+}
+
+/// Reads one 32 byte packet, with the extra words a reply carries.
+fn Window.packet(mut x: Window) -> Vec<u8> needs { os.C } fails { NoDisplay } {
+    if x.inbox.len() < 32 { x.fill(32)? }
+    let n: u64 = 32
+    let kind = x.inbox[0] & 0x7f
+    if kind == 1 || kind == 35 { n += u32_le(x.inbox, 4).to_u64() * 4 }
+    if x.inbox.len() < n { x.fill(n)? }
+    let p = x.inbox.view_of()[0..n].to_vec()
+    x.inbox.consume(n)
+    p
+}
+
+fn Window.fill(mut x: Window, want: u64) needs { os.C } fails { NoDisplay } {
+    while x.inbox.len() < want {
+        let at = x.inbox.len()
+        let room = std.num.max(want - at, 16384)
+        x.inbox.resize_u8(at + room, 0)
+        let k = os.C.read(x.fd, mut x.inbox.slice_mut(at, at + room))
+        x.inbox.truncate(at + std.num.max(k, 0).to_u64())
+        if k <= 0 { fail NoDisplay { why: "the X server closed the connection" } }
+    }
+}
+
+fn Window.reply(mut x: Window) -> Vec<u8> needs { os.C } fails { NoDisplay } {
+    loop {
+        let p = x.packet()?
+        if p[0] == 1 { break p }
+        if p[0] == 0 { fail NoDisplay { why: "X error ${p[1]} for request ${p[10]}" } }
+    }
+}
+
+const WIN: u32 = 1
+const GC: u32 = 2
+
+fn Window.start(mut x: Window, title: str) needs { os.C } fails { NoDisplay } {
+    x.ask_ext("MIT-SHM")
+    x.ask_ext("BIG-REQUESTS")
+    for name in NAMES {
+        x.req(16, 0, 8 + name.len)
+        x.out.push_u16_le(name.len.to_u16())
+        x.out.push_u16_le(0)
+        x.out.push_str(name)
+        pad(mut x.out)
+    }
+    x.flush()
+    let shm = x.reply()?
+    let big = x.reply()?
+    for _ in NAMES { let r = x.reply()?; x.atoms.push(u32_le(r, 8)) }
+    if big[8] == 1 {
+        x.req(big[9], 0, 4)
+        x.flush()
+        x.max_req = u32_le(x.reply()?, 8).to_u64() * 4
+    }
+    if shm[8] == 1 {
+        x.shm_op = shm[9]
+        x.shm_event = shm[10]
+    }
+    let win = x.base + WIN
+    // Exposure, structure, keys, buttons, pointer and property events; no background, so no flash.
+    x.req(1, x.depth, 40)
+    x.words([win, x.root])
+    for v in [0i64, 0, x.w, x.h, 0, 1] { x.out.push_u16_le(v.to_u16()) }
+    x.words([x.visual, 0x810, 1, 0x42804d])
+    x.property(win, 39, 31, 8, title)
+    x.property(win, x.atoms[2], x.atoms[3], 8, title)
+    x.property(win, x.atoms[9], 31, 8, "bloodsheet\0Bloodsheet\0")
+    x.req(18, 0, 28)
+    x.words([win, x.atoms[0], 4, 32, 1, x.atoms[1]])
+    x.req(55, 0, 16)
+    x.words([x.base + GC, win, 0])
+    x.req(8, 0, 8)
+    x.words([win])
+    x.req(101, 0, 8)
+    x.keys_seq = x.seq
+    x.out.push_bytes([x.min_code, x.max_code - x.min_code + 1, 0, 0])
+    x.flush()
+}
+
+fn Window.property(mut x: Window, win: u32, name: u32, kind: u32, bits: u32, text: [u8]) {
+    x.req(18, 0, 24 + text.len())
+    x.words([win, name, kind, bits, (text.len() / (bits / 8).to_u64()).to_u32()])
+    x.out.push_bytes(text)
+    pad(mut x.out)
+}
+
+pub fn Window.title(mut x: Window, s: str) {
+    let win = x.base + WIN
+    x.property(win, 39, 31, 8, s)
+    x.property(win, x.atoms[2], x.atoms[3], 8, s)
+}
+
+/// Pointer shapes from the X cursor font: 0 arrow, 1 cross, 2 column resize, 3 text, 4 hand, 5 row resize.
+pub fn Window.pointer(mut x: Window, shape: u8) {
+    if shape == x.cursor { return }
+    x.cursor = shape
+    if x.cursors.len() == 0 {
+        let font = x.id()
+        x.req(45, 0, 18)
+        x.words([font])
+        x.out.push_u16_le(6)
+        x.out.push_u16_le(0)
+        x.out.push_str("cursor")
+        pad(mut x.out)
+        let shapes: [u16; 6] = [68, 90, 108, 152, 60, 116]
+        for g in shapes {
+            let c = x.id()
+            x.req(94, 0, 32)
+            x.words([c, font, font])
+            for v in [g, g + 1, 0, 0, 0, 0xffff, 0xffff, 0xffff] { x.out.push_u16_le(v) }
+            x.cursors.push(c)
+        }
+    }
+    x.req(2, 0, 16)
+    x.words([x.base + WIN, 0x4000, x.cursors[shape.to_u64()]])
+}
+
+fn Window.segment(mut x: Window, px: u64) needs { os.C } {
+    if x.shm_at != 0 {
+        x.req(x.shm_op, 2, 8)
+        x.words([x.shm_seg])
+        let _ = os.C.shmdt(x.shm_at)
+        x.shm_at = 0
+    }
+    // Room for the full screen, so an ordinary resize never needs a new segment.
+    let size = std.num.max(px, (x.screen_w * x.screen_h).to_u64())
+    x.shm_id = os.C.shmget(0, size * 4, 0x380)
+    if x.shm_id < 0 { x.shm_op = 0; return }
+    x.shm_at = os.C.shmat(x.shm_id, 0, 0)
+    x.shm_px = size
+    x.shm_seg = x.id()
+    x.req(x.shm_op, 1, 16)
+    x.words([x.shm_seg, x.shm_id.to_u32(), 0])
+    // The server must attach before the segment is marked for removal: a round trip orders them.
+    x.req(43, 0, 4)
+    x.flush()
+    loop {
+        let p = x.packet() catch { _ => return }
+        if p[0] == 1 && u16_le(p, 2) == x.seq { break }
+        if p[0] == 0 && p[10] == x.shm_op { x.shm_op = 0 }
+        x.take(p)
+    }
+    let _ = os.C.shmctl(x.shm_id, 0, 0)
+}
+
+/// Shows a frame. The server answers with `Shown` once it has drawn it.
+pub fn Window.present(mut x: Window, px: Vec<u32>, w: i64, h: i64) needs { os.C } {
+    let n = (w * h).to_u64()
+    if x.shm_op != 0 && n > x.shm_px { x.segment(n) }
+    if x.shm_op != 0 {
+        let _ = os.C.put_pixels(x.shm_at, px.view_of(), n * 4)
+        x.req(x.shm_op, 3, 40)
+        x.words([x.base + WIN, x.base + GC])
+        for v in [w, h, 0, 0, w, h, 0, 0] { x.out.push_u16_le(v.to_u16()) }
+        x.out.push_bytes([x.depth, 2, 1, 0])
+        x.words([x.shm_seg, 0])
+        x.shm_busy = true
+        x.flush()
+        return
+    }
+    let rows = std.num.max((std.num.min(x.max_req, 1u64 << 20) - 64) / (w * 4).to_u64(), 1).to_i64()
+    let y: i64 = 0
+    while y < h {
+        let k = std.num.min(rows, h - y)
+        x.req(72, 2, (24 + w * k * 4).to_u64())
+        x.words([x.base + WIN, x.base + GC])
+        x.out.push_u16_le(w.to_u16())
+        x.out.push_u16_le(k.to_u16())
+        x.out.push_u16_le(0)
+        x.out.push_u16_le(y.to_u16())
+        x.out.push_bytes([0, x.depth, 0, 0])
+        for i in (y * w).to_u64()..((y + k) * w).to_u64() { x.out.push_u32_le(px[i]) }
+        x.flush()
+        y += k
+    }
+    x.events.push_back(.Shown)
+}
+
+pub fn Window.busy(x: Window) -> bool { x.shm_busy }
+
+pub fn Window.offer(mut x: Window, move text: str) {
+    x.clip = move text
+    x.owns_clip = true
+    x.req(22, 0, 16)
+    x.words([x.base + WIN, x.atoms[4], x.stamp])
+}
+
+/// Asks for the clipboard; the text arrives later as `Paste`.
+pub fn Window.ask_paste(mut x: Window) {
+    x.req(24, 0, 24)
+    x.words([x.base + WIN, x.atoms[4], x.atoms[3], x.atoms[7], x.stamp])
+}
+
+fn Window.ask_property(mut x: Window) {
+    x.req(20, 1, 24)
+    x.words([x.base + WIN, x.atoms[7], 0, 0, 0x1fffffff])
+}
+
+fn Window.serve_clip(mut x: Window, p: [u8]) {
+    let who = u32_le(p, 12)
+    let target = u32_le(p, 20)
+    let prop = if u32_le(p, 24) == 0 { target } else { u32_le(p, 24) }
+    let ok = true
+    if target == x.atoms[5] {
+        let list: Vec<u8> = []
+        for a in [x.atoms[5], x.atoms[3], x.atoms[11], 31u32] { list.push_u32_le(a) }
+        x.property(who, prop, 4, 32, list)
+    } else if (target == x.atoms[3] || target == x.atoms[11] || target == 31) && x.clip.len + 64 < x.max_req {
+        let text = std.mem.take(mut x.clip)
+        x.property(who, prop, target, 8, text)
+        x.clip = move text
+    } else {
+        ok = false
+    }
+    x.req(25, 0, 44)
+    x.words([who, 0])
+    x.out.push_bytes([31, 0, 0, 0])
+    x.words([u32_le(p, 4), who, u32_le(p, 16), target, if ok { prop } else { 0 }, 0, 0])
+}
+
+fn Window.pasted(mut x: Window) {
+    let raw = std.mem.take(mut x.incoming)
+    x.events.push_back(.Paste { text: std.text.from_utf8_lossy(raw.view_of()) })
+}
+
+fn mods_of(state: u16) -> Mods { Mods { shift: state & 1 != 0, ctrl: state & 4 != 0, alt: state & 8 != 0 } }
+
+fn is_alpha_sym(s: u32) -> bool { (s >= 0x61 && s <= 0x7a) || (s >= 0xe0 && s <= 0xfe && s != 0xf7) }
+
+fn Window.key(x: Window, code: u8, state: u16) -> (u32, u32) {
+    if x.per_code == 0 || code < x.min_code { return (0, 0) }
+    let row = (code - x.min_code).to_u64() * x.per_code
+    let shift = state & 1 != 0
+    let group: u64 = if (state >> 13) & 3 == 1 && x.per_code >= 4 { 2 } else { 0 }
+    let level3 = state & 0x80 != 0 && x.per_code >= 6
+    let at = if level3 { 4 } else { group }
+    let lo = x.keys[row + at]
+    let hi = if at + 1 < x.per_code { x.keys[row + at + 1] } else { 0 }
+    let pad = hi >= 0xff80 && hi <= 0xffbd
+    let up = if pad { (state & 0x10 != 0) != shift } else { shift != (state & 2 != 0 && is_alpha_sym(lo)) }
+    let sym = if up && hi != 0 { hi } else { lo }
+    let ch: u32 = if (sym >= 0x20 && sym <= 0x7e) || (sym >= 0xa0 && sym <= 0xff) { sym }
+        else if sym & 0xff000000 == 0x01000000 { sym & 0xffffff }
+        else if sym >= 0xffaa && sym <= 0xffb9 { sym - 0xff80 }
+        else if sym == 0x20ac { 0x20ac }
+        else { 0 }
+    (sym, ch)
+}
+
+fn Window.take(mut x: Window, p: [u8]) {
+    let kind = p[0] & 0x7f
+    if kind == 1 {
+        let seq = u16_le(p, 2)
+        if seq == x.keys_seq {
+            x.per_code = p[1].to_u64()
+            for i in 0..u32_le(p, 4).to_u64() { x.keys.push(u32_le(p, 32 + i * 4)) }
+            x.keys_seq = 0
+        } else if x.incr || u32_le(p, 8) != 0 {
+            let kind_atom = u32_le(p, 8)
+            let n = u32_le(p, 16).to_u64() * (p[1] / 8).to_u64()
+            if kind_atom == x.atoms[6] { x.incr = true }
+            else if x.incr && n == 0 { x.incr = false; x.pasted() }
+            else {
+                x.incoming.push_bytes(p[32..32 + n])
+                if !x.incr { x.pasted() }
+            }
+        }
+    } else if kind == 2 {
+        x.stamp = u32_le(p, 4)
+        let state = u16_le(p, 28)
+        let (sym, ch) = x.key(p[1], state)
+        if sym != 0 { x.events.push_back(.Key { sym, ch, mods: mods_of(state) }) }
+    } else if kind == 4 || kind == 5 {
+        x.stamp = u32_le(p, 4)
+        let px = i16_le(p, 24)
+        let py = i16_le(p, 26)
+        if kind == 4 { x.events.push_back(.Press { x: px, y: py, button: p[1], mods: mods_of(u16_le(p, 28)), time: x.stamp }) }
+        else { x.events.push_back(.Release { x: px, y: py, button: p[1] }) }
+    } else if kind == 6 {
+        x.events.push_back(.Motion { x: i16_le(p, 24), y: i16_le(p, 26), held: u16_le(p, 28) & 0x100 != 0 })
+    } else if kind == 12 {
+        x.events.push_back(.Expose)
+    } else if kind == 22 {
+        let w = u16_le(p, 20).to_i64()
+        let h = u16_le(p, 22).to_i64()
+        if w != x.w || h != x.h {
+            x.w = w
+            x.h = h
+            x.events.push_back(.Resize { w, h })
+        }
+    } else if kind == 28 {
+        if x.incr && u32_le(p, 8) == x.atoms[7] && p[16] == 0 { x.ask_property() }
+    } else if kind == 29 {
+        x.owns_clip = false
+    } else if kind == 30 {
+        x.serve_clip(p)
+    } else if kind == 31 {
+        x.incoming.clear()
+        if u32_le(p, 20) != 0 { x.ask_property() }
+    } else if kind == 33 {
+        if u32_le(p, 12) == x.atoms[1] { x.events.push_back(.Close) }
+    } else if kind == 34 {
+        // The keyboard layout changed.
+        x.keys.clear()
+        x.per_code = 0
+        x.req(101, 0, 8)
+        x.keys_seq = x.seq
+        x.out.push_bytes([x.min_code, x.max_code - x.min_code + 1, 0, 0])
+    } else if x.shm_op != 0 && kind == x.shm_event {
+        x.shm_busy = false
+        x.events.push_back(.Shown)
+    }
+}
+
+/// The next event, waiting up to `ms` (-1 waits for ever). `.None` means time ran out.
+pub fn Window.next(mut x: Window, ms: i32) -> Option<Event> needs { os.C } fails { NoDisplay } {
+    x.flush()
+    loop {
+        if x.events.pop_front() is .Some(e) { return .Some(move e) }
+        if x.inbox.len() < 32 {
+            let fds: Vec<u8> = []
+            fds.push_u32_le(x.fd.to_u32())
+            fds.push_u32_le(1)
+            if os.C.poll(mut fds.slice_mut(0, 8), 1, ms) <= 0 { return .None }
+        }
+        let p = x.packet()?
+        x.take(p)
+        x.flush()
+    }
+}

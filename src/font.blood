@@ -1,0 +1,330 @@
+/// TrueType outlines to cached coverage masks. Quadratic `glyf` fonts only.
+namespace font
+
+pub struct Face {
+    d: Vec<u8>
+    glyf: u64
+    loca: u64
+    long_loca: bool
+    hmtx: u64
+    hmetrics: u64
+    glyphs: u64
+    cmap: u64
+    wide_cmap: bool
+    upem: f64
+    ascent: f64
+    descent: f64
+    xheight: f64
+}
+
+pub struct BadFont { why: str }
+
+@inline fn u16_at(d: [u8], at: u64) -> u64 { (d[at].to_u64() << 8) | d[at + 1].to_u64() }
+@inline fn i16_at(d: [u8], at: u64) -> i64 { u16_at(d, at).to_i16().to_i64() }
+@inline fn u32_at(d: [u8], at: u64) -> u64 { (u16_at(d, at) << 16) | u16_at(d, at + 2) }
+
+fn table(d: [u8], tag: [u8]) -> u64 {
+    for i in 0..u16_at(d, 4) {
+        let at = 12 + i * 16
+        if d[at..at + 4].eq(tag) { return u32_at(d, at + 8) }
+    }
+    0
+}
+
+pub fn Face.parse(move d: Vec<u8>) -> Face fails { BadFont } {
+    if d.len() < 12 { fail BadFont { why: "short file" } }
+    let glyf = table(d, b"glyf")
+    let cmap = table(d, b"cmap")
+    if glyf == 0 || cmap == 0 { fail BadFont { why: "no glyf outlines" } }
+    let head = table(d, b"head")
+    let hhea = table(d, b"hhea")
+    let sub: u64 = 0
+    let wide = false
+    for i in 0..u16_at(d, cmap + 2) {
+        let at = cmap + u32_at(d, cmap + 4 + i * 8 + 4)
+        let format = u16_at(d, at)
+        if format == 12 {
+            sub = at
+            wide = true
+        } else if format == 4 && !wide {
+            sub = at
+        }
+    }
+    if sub == 0 { fail BadFont { why: "no unicode cmap" } }
+    let f = Face {
+        glyf, loca: table(d, b"loca"), long_loca: u16_at(d, head + 50) == 1
+        hmtx: table(d, b"hmtx"), hmetrics: u16_at(d, hhea + 34), glyphs: u16_at(d, table(d, b"maxp") + 4)
+        cmap: sub, wide_cmap: wide, upem: u16_at(d, head + 18).to_f64()
+        ascent: i16_at(d, hhea + 4).to_f64(), descent: i16_at(d, hhea + 6).to_f64(), xheight: 0.0, d
+    }
+    let x = f.outline_at(f.gid('x'))
+    f.xheight = if x > 0 { i16_at(f.d, x + 8).to_f64() } else { f.upem / 2.0 }
+    f
+}
+
+pub fn Face.gid(f: Face, c: u32) -> u64 {
+    let d: [u8] = f.d
+    let cp = c.to_u64()
+    if f.wide_cmap {
+        let lo: u64 = 0
+        let hi = u32_at(d, f.cmap + 12)
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let at = f.cmap + 16 + mid * 12
+            if cp > u32_at(d, at + 4) { lo = mid + 1 }
+            else if cp < u32_at(d, at) { hi = mid }
+            else { return u32_at(d, at + 8) + cp - u32_at(d, at) }
+        }
+        return 0
+    }
+    if cp > 0xffff { return 0 }
+    let segx2 = u16_at(d, f.cmap + 6)
+    let ends = f.cmap + 14
+    let i: u64 = 0
+    while i < segx2 && u16_at(d, ends + i) < cp { i += 2 }
+    let start = u16_at(d, ends + segx2 + 2 + i)
+    if i >= segx2 || start > cp { return 0 }
+    let delta = u16_at(d, ends + 2 * segx2 + 2 + i)
+    let ro_at = ends + 3 * segx2 + 2 + i
+    let ro = u16_at(d, ro_at)
+    if ro == 0 { return (cp + delta) & 0xffff }
+    let g = u16_at(d, ro_at + ro + (cp - start) * 2)
+    if g == 0 { 0 } else { (g + delta) & 0xffff }
+}
+
+/// Advance in font units.
+pub fn Face.advance(f: Face, gid: u64) -> f64 {
+    u16_at(f.d, f.hmtx + std.num.min(gid, f.hmetrics - 1) * 4).to_f64()
+}
+
+fn Face.outline_at(f: Face, gid: u64) -> u64 {
+    if gid >= f.glyphs { return 0 }
+    let a = if f.long_loca { u32_at(f.d, f.loca + gid * 4) } else { u16_at(f.d, f.loca + gid * 2) * 2 }
+    let b = if f.long_loca { u32_at(f.d, f.loca + gid * 4 + 4) } else { u16_at(f.d, f.loca + gid * 2 + 2) * 2 }
+    if a == b { 0 } else { f.glyf + a }
+}
+
+@derive(Copy)
+pub struct Pt { x: f64, y: f64 }
+
+/// Scale and shift applied to glyph points.
+@derive(Copy)
+struct Xf { a: f64, b: f64, c: f64, d: f64, x: f64, y: f64 }
+
+fn Xf.on(t: Xf, x: f64, y: f64) -> Pt { Pt { x: t.a * x + t.c * y + t.x, y: t.b * x + t.d * y + t.y } }
+
+@derive(Copy)
+struct Node { p: Pt, on: bool }
+
+fn curve(mut out: Vec<(Pt, Pt)>, a: Pt, c: Pt, b: Pt) {
+    let bend = (a.x - 2.0 * c.x + b.x).abs() + (a.y - 2.0 * c.y + b.y).abs()
+    let n = std.num.clamp((bend * 2.0).sqrt().ceil().to_u64(), 1, 16)
+    let prev = a
+    for i in 1..=n {
+        let t = i.to_f64() / n.to_f64()
+        let u = 1.0 - t
+        let p = Pt { x: u * u * a.x + 2.0 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2.0 * u * t * c.y + t * t * b.y }
+        out.push((prev, p))
+        prev = p
+    }
+}
+
+fn mid(a: Pt, b: Pt) -> Pt { Pt { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 } }
+
+fn contour(mut out: Vec<(Pt, Pt)>, ns: [Node]) {
+    let n = ns.len()
+    if n < 2 { return }
+    let start = if ns[0].on { ns[0].p } else if ns[n - 1].on { ns[n - 1].p } else { mid(ns[0].p, ns[n - 1].p) }
+    let at = start
+    let held: Option<Pt> = .None
+    for k in ns {
+        if held is .Some(c) {
+            let to = if k.on { k.p } else { mid(c, k.p) }
+            curve(mut out, at, c, to)
+            at = to
+            held = if k.on { .None } else { .Some(k.p) }
+        } else if k.on {
+            out.push((at, k.p))
+            at = k.p
+        } else {
+            held = .Some(k.p)
+        }
+    }
+    if held is .Some(c) { curve(mut out, at, c, start) } else { out.push((at, start)) }
+}
+
+fn Face.outline(f: Face, gid: u64, t: Xf, depth: u64, mut out: Vec<(Pt, Pt)>) {
+    let at = f.outline_at(gid)
+    if at == 0 || depth > 4 { return }
+    let d: [u8] = f.d
+    let contours = i16_at(d, at)
+    let p = at + 10
+    if contours < 0 {
+        loop {
+            let flags = u16_at(d, p)
+            let child = u16_at(d, p + 2)
+            p += 4
+            let words = flags & 1 != 0
+            let dx = if words { i16_at(d, p) } else { d[p].to_i8().to_i64() }
+            let dy = if words { i16_at(d, p + 2) } else { d[p + 1].to_i8().to_i64() }
+            p += if words { 4 } else { 2 }
+            let m = Xf { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: 0.0 }
+            if flags & 8 != 0 {
+                m.a = i16_at(d, p).to_f64() / 16384.0
+                m.d = m.a
+                p += 2
+            } else if flags & 0x40 != 0 {
+                m.a = i16_at(d, p).to_f64() / 16384.0
+                m.d = i16_at(d, p + 2).to_f64() / 16384.0
+                p += 4
+            } else if flags & 0x80 != 0 {
+                m.a = i16_at(d, p).to_f64() / 16384.0
+                m.b = i16_at(d, p + 2).to_f64() / 16384.0
+                m.c = i16_at(d, p + 4).to_f64() / 16384.0
+                m.d = i16_at(d, p + 6).to_f64() / 16384.0
+                p += 8
+            }
+            let o = t.on(dx.to_f64(), dy.to_f64())
+            let sub = Xf {
+                a: t.a * m.a + t.c * m.b, b: t.b * m.a + t.d * m.b
+                c: t.a * m.c + t.c * m.d, d: t.b * m.c + t.d * m.d, x: o.x, y: o.y
+            }
+            f.outline(child, sub, depth + 1, mut out)
+            if flags & 0x20 == 0 { break }
+        }
+        return
+    }
+    let nc = contours.to_u64()
+    if nc == 0 { return }
+    let points = u16_at(d, p + (nc - 1) * 2) + 1
+    let ends = p
+    p += nc * 2
+    p += 2 + u16_at(d, p)
+    let flags: Vec<u8> = Vec.with_capacity<u8>(points)
+    while flags.len() < points {
+        let fl = d[p]
+        p += 1
+        flags.push(fl)
+        if fl & 8 != 0 {
+            for _ in 0..d[p] { flags.push(fl) }
+            p += 1
+        }
+    }
+    let xs: Vec<i64> = Vec.with_capacity<i64>(points)
+    let v: i64 = 0
+    for i in 0..points {
+        if flags[i] & 2 != 0 {
+            v += if flags[i] & 16 != 0 { d[p].to_i64() } else { -d[p].to_i64() }
+            p += 1
+        } else if flags[i] & 16 == 0 {
+            v += i16_at(d, p)
+            p += 2
+        }
+        xs.push(v)
+    }
+    v = 0
+    let nodes: Vec<Node> = Vec.with_capacity<Node>(points)
+    for i in 0..points {
+        if flags[i] & 4 != 0 {
+            v += if flags[i] & 32 != 0 { d[p].to_i64() } else { -d[p].to_i64() }
+            p += 1
+        } else if flags[i] & 32 == 0 {
+            v += i16_at(d, p)
+            p += 2
+        }
+        nodes.push(Node { p: t.on(xs[i].to_f64(), v.to_f64()), on: flags[i] & 1 != 0 })
+    }
+    let from: u64 = 0
+    for c in 0..nc {
+        let to = u16_at(d, ends + c * 2) + 1
+        contour(mut out, nodes.view_of()[from..to])
+        from = to
+    }
+}
+
+/// A cached mask in `Fonts.ink`, placed relative to the pen and baseline.
+@derive(Copy)
+pub struct Glyph { at: u64, w: i64, h: i64, left: i64, top: i64, adv: f64 }
+
+/// Every loaded face plus one mask cache. Face 0 is the cell and UI font.
+pub struct Fonts {
+    faces: Vec<Face> = []
+    names: Vec<str> = []
+    cache: Map<u64, Glyph> = Map.new()
+    ink: Vec<u8> = []
+}
+
+/// Rasterises line segments into a cached mask. `y` grows downwards, 0 is the baseline.
+pub fn Fonts.bake(mut fs: Fonts, key: u64, segs: [(Pt, Pt)], adv: f64) -> Glyph {
+    let g = Glyph { at: fs.ink.len(), w: 0, h: 0, left: 0, top: 0, adv }
+    if segs.len() > 0 {
+        let lo = segs[0].0
+        let hi = lo
+        for s in segs {
+            for p in [s.0, s.1] {
+                lo = Pt { x: std.f64.min(lo.x, p.x), y: std.f64.min(lo.y, p.y) }
+                hi = Pt { x: std.f64.max(hi.x, p.x), y: std.f64.max(hi.y, p.y) }
+            }
+        }
+        g.left = lo.x.floor().to_i64()
+        g.top = lo.y.floor().to_i64()
+        g.w = hi.x.ceil().to_i64() - g.left + 2
+        g.h = hi.y.ceil().to_i64() - g.top + 1
+        let r = gfx.Raster.new(g.w.to_u64(), g.h.to_u64())
+        let ox = g.left.to_f64()
+        let oy = g.top.to_f64()
+        for s in segs { r.line(s.0.x - ox, s.0.y - oy, s.1.x - ox, s.1.y - oy) }
+        r.finish(mut fs.ink)
+    }
+    fs.cache.insert(key, g)
+    g
+}
+
+/// One style of text: face index and pixel size in quarter pixels.
+@derive(Copy, Eq)
+pub struct Style { face: u64, q: u64 }
+
+pub fn style(face: u64, px: f64) -> Style { Style { face, q: (px * 4.0 + 0.5).to_u64() } }
+
+pub fn Fonts.glyph(mut fs: Fonts, st: Style, c: u32, sub: u64) -> Glyph {
+    let key = (st.face << 48) | (st.q << 32) | (sub << 24) | c.to_u64()
+    if fs.cache.lookup(key) is .Some(g) { return g }
+    let segs: Vec<(Pt, Pt)> = []
+    let adv: f64 = 0.0
+    {
+        let own = fs.faces[st.face].gid(c)
+        let fi = st.face
+        if own == 0 {
+            for i in 0..fs.faces.len() { if fs.faces[i].gid(c) != 0 { fi = i; break } }
+        }
+        let f: view Face = fs.faces[fi]
+        let gid = f.gid(c)
+        let sx = st.q.to_f64() / 4.0 / f.upem
+        // Snapping the x-height to whole pixels keeps small text crisp without hinting.
+        let sy = std.f64.max((f.xheight * sx).round(), 1.0) / f.xheight
+        f.outline(gid, Xf { a: sx, b: 0.0, c: 0.0, d: -sy, x: sub.to_f64() / 4.0, y: 0.0 }, 0, mut segs)
+        adv = f.advance(gid) * sx
+    }
+    fs.bake(key, segs, adv)
+}
+
+pub fn Fonts.width(mut fs: Fonts, st: Style, s: str) -> f64 {
+    let x: f64 = 0.0
+    for c in s.chars() { x += fs.glyph(st, c, 0).adv }
+    x
+}
+
+/// Draws `s` with its baseline at `y` and returns the pen position after it.
+pub fn Fonts.draw(mut fs: Fonts, mut c: gfx.Canvas, st: Style, x: f64, y: i64, s: str, color: u32) -> f64 {
+    let pen = x
+    for ch in s.chars() {
+        let whole = pen.floor()
+        let g = fs.glyph(st, ch, ((pen - whole) * 4.0).to_u64())
+        if g.w > 0 {
+            c.mask(fs.ink.view_of()[g.at..g.at + (g.w * g.h).to_u64()], whole.to_i64() + g.left, y + g.top, g.w, g.h, color)
+        }
+        pen += g.adv
+        if whole.to_i64() > c.x1 { break }
+    }
+    pen
+}

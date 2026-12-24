@@ -1,0 +1,57 @@
+/// The libc calls the app makes itself: the X11 socket, shared memory and block reads.
+namespace os
+
+pub extern service C {
+    fn socket(domain: i32, kind: i32, proto: i32) -> i32 = "socket"
+    fn connect(fd: i32, @ptr addr: [u8], n: u32) -> i32 = "connect"
+    fn read(fd: i32, mut b: [u8]) -> i64 = "read"
+    fn write(fd: i32, b: [u8]) -> i64 = "write"
+    fn poll(@ptr mut fds: [u8], n: u64, ms: i32) -> i32 = "poll"
+    fn open(path: std.ffi.CStr, flags: i32) -> i32 = "open"
+    fn creat(path: std.ffi.CStr, mode: u32) -> i32 = "creat"
+    fn fsync(fd: i32) -> i32 = "fsync"
+    fn close(fd: i32) -> i32 = "close"
+    fn pread(fd: i32, mut b: [u8], at: i64) -> i64 = "pread"
+    fn shmget(key: i32, n: u64, flags: i32) -> i32 = "shmget"
+    fn shmat(id: i32, at: u64, flags: i32) -> u64 = "shmat"
+    fn shmdt(at: u64) -> i32 = "shmdt"
+    fn shmctl(id: i32, cmd: i32, buf: u64) -> i32 = "shmctl"
+    fn put_pixels(to: u64, @ptr from: [u32], n: u64) -> u64 = "memcpy"
+}
+
+/// Opens a file for block reads. Returns -1 when it cannot.
+pub fn open_read(path: str) -> i32 needs { C } {
+    provide { std.mem.Arena } {
+        try { C.open(std.ffi.CStr.from_str(path)?, 0x80000) } catch { _ => -1 }
+    }
+}
+
+/// Appends up to `n` bytes from `at`; fewer only at the end of the file.
+pub fn read_at(fd: i32, at: u64, n: u64, mut out: Vec<u8>) needs { C } {
+    let base = out.len()
+    out.resize_u8(base + n, 0)
+    let got: u64 = 0
+    while got < n {
+        let k = C.pread(fd, mut out.slice_mut(base + got, base + n), (at + got).to_i64())
+        if k <= 0 { break }
+        got += k.to_u64()
+    }
+    out.truncate(base + got)
+}
+
+pub fn create(path: str, mode: u32) -> i32 needs { C } {
+    provide { std.mem.Arena } {
+        try { C.creat(std.ffi.CStr.from_str(path)?, mode) } catch { _ => -1 }
+    }
+}
+
+/// Writes everything; false when the disk is full or gone.
+pub fn write_all(fd: i32, b: [u8]) -> bool needs { C } {
+    let at: u64 = 0
+    while at < b.len {
+        let k = C.write(fd, b[at..b.len])
+        if k <= 0 { return false }
+        at += k.to_u64()
+    }
+    true
+}

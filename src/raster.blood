@@ -1,0 +1,80 @@
+/// Exact-area anti-aliased rasteriser: lines accumulate signed coverage, `finish` integrates it.
+namespace gfx
+
+pub struct Raster {
+    a: Vec<f64>
+    w: u64
+    h: u64
+}
+
+pub fn Raster.new(w: u64, h: u64) -> Raster {
+    let a: Vec<f64> = Vec.filled(w * h + 2, 0.0)
+    Raster { a, w, h }
+}
+
+/// Points must have x in 0..w-1. Rows outside the raster are skipped.
+pub fn Raster.line(mut r: Raster, ax: f64, ay: f64, bx: f64, by: f64) {
+    if ay == by { return }
+    let down = ay < by
+    let dir = if down { 1.0 } else { -1.0 }
+    let px = if down { ax } else { bx }
+    let py = if down { ay } else { by }
+    let qx = if down { bx } else { ax }
+    let qy = if down { by } else { ay }
+    let dxdy = (qx - px) / (qy - py)
+    let x = if py < 0.0 { px - py * dxdy } else { px }
+    for y in py.to_u64()..std.num.min(r.h, qy.ceil().to_u64()) {
+        let yf = y.to_f64()
+        let dy = std.f64.min(yf + 1.0, qy) - std.f64.max(yf, std.f64.max(py, 0.0))
+        let nx = x + dxdy * dy
+        let d = dy * dir
+        let x0 = std.f64.max(std.f64.min(x, nx), 0.0)
+        let x1 = std.f64.max(std.f64.max(x, nx), 0.0)
+        let i0 = x0.to_u64()
+        let i1 = x1.ceil().to_u64()
+        let f0 = x0 - i0.to_f64()
+        let at = y * r.w
+        if i1 <= i0 + 1 {
+            let m = 0.5 * (x0 + x1) - i0.to_f64()
+            r.a[at + i0] += d - d * m
+            r.a[at + i0 + 1] += d * m
+        } else {
+            let s = 1.0 / (x1 - x0)
+            let a0 = 0.5 * s * (1.0 - f0) * (1.0 - f0)
+            let f1 = x1 - i1.to_f64() + 1.0
+            let am = 0.5 * s * f1 * f1
+            r.a[at + i0] += d * a0
+            if i1 == i0 + 2 {
+                r.a[at + i0 + 1] += d * (1.0 - a0 - am)
+            } else {
+                let a1 = s * (1.5 - f0)
+                r.a[at + i0 + 1] += d * (a1 - a0)
+                for k in i0 + 2..i1 - 1 { r.a[at + k] += d * s }
+                let a2 = a1 + (i1 - i0 - 3).to_f64() * s
+                r.a[at + i1 - 1] += d * (1.0 - a2 - am)
+            }
+            r.a[at + i1] += d * am
+        }
+        x = nx
+    }
+}
+
+/// Appends w*h coverage bytes.
+pub fn Raster.finish(r: Raster, mut out: Vec<u8>) {
+    for y in 0..r.h {
+        let acc: f64 = 0.0
+        for x in 0..r.w {
+            acc += r.a[y * r.w + x]
+            out.push((std.f64.min(acc.abs(), 1.0) * 255.0 + 0.5).to_u8())
+        }
+    }
+}
+
+test "a half covered square" {
+    let r = Raster.new(4, 2)
+    r.line(1.5, 0.0, 1.5, 1.0)
+    r.line(2.0, 1.0, 2.0, 0.0)
+    let out: Vec<u8> = []
+    r.finish(mut out)
+    assert out == [0, 128, 0, 0, 0, 0, 0, 0]
+}
