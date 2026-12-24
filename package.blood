@@ -1,0 +1,9 @@
+Package {
+    name: "bloodsheet"
+    version: "0.1.0"
+    toolchain: "0.0.22"
+    src: "src"
+    entry: "bloodsheet.main"
+    deps: [Dep { name: "zip", source: .Blood }, Dep { name: "snappy", source: .Blood }, Dep { name: "lz4", source: .Blood }]
+    ffi: Ffi { symbols: ["socket", "connect", "read", "write", "poll", "open", "close", "pread", "shmget", "shmat", "shmdt", "shmctl", "memcpy", "creat", "fsync"] }
+}

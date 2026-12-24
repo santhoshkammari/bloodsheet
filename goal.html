@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>bloodsheet goal</title>
+<style>
+:root{--g:#107c41;--ink:#1b1b1b;--mut:#616161;--line:#e1e1e1;--bg:#f5f5f5}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Carlito,Calibri,system-ui,sans-serif}
+header{background:var(--g);color:#fff;padding:20px 16px}h1{margin:0;font-size:26px}header p{margin:6px 0 0}
+main{max-width:1100px;margin:auto;padding:12px;display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+section{background:#fff;border:1px solid var(--line);border-radius:6px;padding:14px 16px}h2{margin:0 0 8px;font-size:18px;color:var(--g)}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:5px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+ul,ol{margin:0;padding-left:20px}.m{color:var(--mut)}.w{grid-column:1/-1}
+</style>
+<header><h1>bloodsheet</h1><p>A Linux spreadsheet written in Blood. Looks like Excel online, starts in under 10 ms, opens 10 million rows.</p></header>
+<main>
+<section class="w"><h2>Done means</h2><table>
+<tr><th>Target<th>How it is measured<th>Pass
+<tr><td>Start<td>Process start until the X server confirms the first full frame. Median of 50 runs, p95 also reported<td>under 10 ms
+<tr><td>Small file<td>Same clock, opening a 1,000-row file<td>under 10 ms for CSV; XLSX reported
+<tr><td>Huge file<td>10,000,000-row CSV: time to first screen, time to full row index, scroll to the last row<td>opens, reaches the last row, values match the file
+<tr><td>Memory<td>Private memory (PSS and RSS) for empty, 1K, 1M and 10M rows<td>reported beside LibreOffice and Gnumeric
+<tr><td>Correct<td>Values compared with openpyxl / Python csv; saved files reopened in LibreOffice<td>no differences
+<tr><td>Released<td>Tagged GitHub release with a binary that runs from a clean folder<td>v0.1.0 is public
+</table></section>
+<section><h2>Interface</h2><ul><li>Title bar, tabs, one-row ribbon, name box, formula bar, grid and sheet tabs, laid out as in Excel online<li>Green active tab and selection, light grid lines, Carlito cell text<li>Mouse, wheel and Excel keyboard shortcuts</ul></section>
+<section><h2>Ribbon</h2><ul><li>Undo, redo, cut, copy, paste<li>Bold, italic, underline, strikethrough, fill and font colour, borders<li>Align, wrap, merge<li>Number format, currency, percent, decimals<li>Insert and delete rows and columns, AutoSum, sort, filter, find<li>A button that does nothing does not ship</ul></section>
+<section><h2>Files</h2><table><tr><th>Open<td>xlsx, xlsm, xlsb, xls, ods, csv, tsv, txt, json, jsonl, parquet<tr><th>Save<td>xlsx, csv, tsv</table><p class="m">Excel's own limit is 1,048,576 rows per sheet, so 10M rows applies to CSV, TSV and Parquet.</p></section>
+<section><h2>Design</h2><ul><li>No toolkit and no GPU start-up: Blood speaks the X11 protocol itself and draws into shared memory<li>Glyphs are baked ahead of time<li>Big CSV files are memory-mapped; only visible cells are parsed; the row index builds in the background<li>Edits sit in a sparse layer above the file</ul></section>
+<section><h2>Order of work</h2><ol><li>Start-up spike: prove 10 ms<li>Renderer and Excel layout<li>Cells, editing, undo, formulas<li>CSV at 10M rows<li>XLSX read and write, then the other formats<li>Ribbon actions<li>Benchmarks, README, release</ol></section>
+<section><h2>Risks</h2><ul><li>Blood is pre-alpha; the compiler version is pinned<li>The window manager adds its own delay after our first frame; it is reported separately<li>Wayland runs through XWayland in v0.1.0<li>Charts, pivots and macros are out of scope for v0.1.0</ul></section>
+</main></html>
