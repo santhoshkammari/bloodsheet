@@ -393,8 +393,12 @@ pub fn App.fit_rows(mut a: App, z0: book.Area, always: bool) needs { os.C, std.s
 
 /// Makes columns as wide as their longest text, looking at the first 20,000 rows and those on screen.
 fn App.fit_cols(mut a: App, z: book.Area) needs { os.C, std.sys.Fs } {
+    a.b.keep_shape(a.b.active)
+    a.widen(z, 1790)
+}
+/// Gives columns the width of their longest text, at most `cap` pixels.
+pub fn App.widen(mut a: App, z: book.Area, cap: i64) needs { os.C, std.sys.Fs } {
     let sh = a.b.active
-    a.b.keep_shape(sh)
     let rows: Vec<u64> = []
     for r in z.r0..std.num.min(z.r1 + 1, z.r0 + 20000) { rows.push(r) }
     for s in a.rows { if s.i >= z.r0 + 20000 && s.i <= z.r1 { rows.push(s.i) } }
@@ -407,7 +411,7 @@ fn App.fit_cols(mut a: App, z: book.Area) needs { os.C, std.sys.Fs } {
             let text = a.b.show(sh, r, c).text
             for part in text.split("\n") { need = std.f64.max(need, a.p.fs.width(st, part) + l.indent.to_f64() * 9.0) }
         }
-        if need > 0.0 { let p = a.b.sheets[sh].col(c).to_u32(); a.b.sheets[sh].shape.widths.insert(p, std.num.min(need.ceil().to_i64() + 9, 1790).to_u16()) }
+        if need > 0.0 { let p = a.b.sheets[sh].col(c).to_u32(); a.b.sheets[sh].shape.widths.insert(p, std.num.min(need.ceil().to_i64() + 9, cap).to_u16()) }
     }
 }
 

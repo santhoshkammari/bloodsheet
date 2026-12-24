@@ -58,6 +58,16 @@ pub fn App.key(mut a: App, sym0: u32, ch: u32, m: x11.Mods) needs { os.C, std.sy
         return
     }
     if act.c != .None { a.run(act); return }
+    if m.alt && sym == 0xff54 {
+        // Alt+Down opens the filter list of the heading the cursor is on.
+        for h in a.p.hits { if h.act.c == .FilterMenu && h.act.n == a.c && a.b.sheets[a.b.active].shape.filter is .Some(f) && f.r0 == a.r {
+            a.under_x = (h.x.to_f64() / a.p.k).to_i64()
+            a.under_y = ((h.y + h.h).to_f64() / a.p.k).to_i64() + 2
+            a.run(h.act)
+            return
+        } }
+        return
+    }
     let sh = a.b.active
     match sym {
         0xff51 => a.move_by(0, -1, m.shift, m.ctrl)

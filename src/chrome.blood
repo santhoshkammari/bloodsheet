@@ -270,8 +270,9 @@ fn App.status(mut a: App, w: i64, h: i64) {
     if a.later != .None { left = if a.later == .Save { "Saving…" } else { "Opening…" } }
     else if a.hunt is .Some(q) { left = "Searching… ${commas(q.left)} rows left. Esc stops." }
     else if a.b.sheets[sh].shape.shown is .Some(v) {
-        let head: u64 = if a.b.sheets[sh].shape.filter is .Some(f) { f.r0 + 1 } else { 0 }
-        left = "${commas(v.len().saturating_sub(head))} of ${commas(a.b.sheets[sh].rows().saturating_sub(head))} records found"
+        if a.b.sheets[sh].shape.filter is .Some(f) {
+            left = "${commas(v.len().saturating_sub(f.r0 + 1))} of ${commas(a.b.sheets[sh].rows().saturating_sub(f.r0 + 1))} records found"
+        }
     }
     let _ = a.p.text(10, y, left, 12.0, 0, 0x505050)
     let x = w - 116

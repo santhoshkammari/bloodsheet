@@ -51,6 +51,14 @@ pub fn App.open(mut a: App, path0: str) needs { os.C, std.sys.Fs } {
     a.dir = folder(path)
     a.path = move path
     a.take(move b)
+    let s: view book.Sheet = a.b.sheets[a.b.active]
+    if s.file.len() > 0 && s.width() > 0 {
+        // A text file has no widths: fit what the first screen shows, never narrower than usual.
+        let z = book.Area { r0: 0, c0: 0, r1: std.num.min(s.rows(), 40).saturating_sub(1), c1: std.num.min(s.width(), 40) - 1 }
+        a.widen(z, 260)
+        let sh = a.b.active
+        for c in 0..z.c1 + 1 { if a.b.sheets[sh].col_px(c) < 64 { let _ = a.b.sheets[sh].shape.widths.remove(c.to_u32()) } }
+    }
 }
 
 fn App.tell(mut a: App, s: str) { a.note = s.clone(); a.ask = .None; a.dlg = .Ok }

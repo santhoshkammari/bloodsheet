@@ -18,7 +18,7 @@ pub enum Cmd {
     // Parts of the window that are not commands by name.
     Ribbon, FileMenu, Home, Insert, Formulas, Data, View, Rows, Cols, ToSheet, SheetMenu, SheetList, Commit, Cancel, Search, Field, CellMenu
     FilterMenu, FilterSort, FilterItem, FilterAll, FilterOk, FilterClear
-    Entry, Up, Ok, No, Else, Next, Prev, Swap, SwapAll, Case, Whole, Stay, Suggest, BarTall, ItemAt, Ext, Expand
+    Up, Ok, No, Else, Next, Prev, Swap, SwapAll, Case, Whole, Stay, Suggest, BarTall, ItemAt, Ext, Expand
 }
 
 /// The ribbon tabs as numbers, for the buttons that switch between them.

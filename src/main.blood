@@ -18,7 +18,7 @@ pub fn main() -> u8 {
         let w = try { x11.Window.open(std.sys.Env.var("DISPLAY") ?? "", auth, "Bloodsheet", 1366, 700)? } catch {
             x11.NoDisplay { why } => { std.sys.Stdio.eprintln(why); return 1 }
         }
-        let k = if w.screen_h < 900 { 1.0 } else if w.screen_h < 1300 { 1.25 } else { 2.0 }
+        let k = w.scale()
         if std.sys.Env.var("BLOODSHEET_SCALE") is .Some(s) { k = std.f64.clamp(calc.parse_number(s) ?? k, 0.75, 4.0) }
         let a = ready(gfx.screen(w.w, w.h), k)
         if a.p.fs.faces.len() < 4 { std.sys.Stdio.eprintln("the built-in font is damaged"); return 1 }

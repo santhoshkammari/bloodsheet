@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Bloodsheet
+Comment=Open and edit spreadsheets
+Exec=bloodsheet %f
+Icon=bloodsheet
+Terminal=false
+Categories=Office;Spreadsheet;
+StartupWMClass=bloodsheet
+MimeType=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel;application/vnd.ms-excel.sheet.macroEnabled.12;application/vnd.ms-excel.sheet.binary.macroEnabled.12;application/vnd.oasis.opendocument.spreadsheet;text/csv;text/tab-separated-values;application/json;application/vnd.apache.parquet;

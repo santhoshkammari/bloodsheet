@@ -137,9 +137,15 @@ pub fn Window.open(display: str, auth: [u8], title: str, w: i64, h: i64) -> Wind
         screen_w: u16_le(s, sc + 20).to_i64(), screen_h: u16_le(s, sc + 22).to_i64()
         max_req: u16_le(s, 26).to_u64() * 4, min_code: s[34], max_code: s[35], w, h
     }
+    // The same size to the eye on a dense screen, and never larger than the screen.
+    let k = win.scale()
+    win.w = std.num.min((w.to_f64() * k).to_i64(), win.screen_w)
+    win.h = std.num.min((h.to_f64() * k).to_i64(), win.screen_h)
     win.start(title)?
     win
 }
+
+pub fn Window.scale(x: Window) -> f64 { if x.screen_h < 900 { 1.0 } else if x.screen_h < 1300 { 1.25 } else { 2.0 } }
 
 /// Begins a request; `len` is the whole request in bytes.
 fn Window.req(mut x: Window, op: u8, arg: u8, len: u64) {
