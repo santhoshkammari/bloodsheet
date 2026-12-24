@@ -36,7 +36,7 @@ pub fn App.turn(mut a: App, move e: x11.Event) -> bool needs { os.C, std.sys.Fs 
         .Motion { x, y, held } => a.moved(x, y, held)
         .Resize { w, h } => { a.p.c = gfx.Canvas.new(std.num.max(w, 320), std.num.max(h, 240)); a.shut(); true }
         .Expose => true
-        .Shown => false
+        .Shown => { if a.once { let _ = os.write_all(1, "shown\n"); a.quit = true }; false }
         .Paste { text } => { a.pasted(text); true }
         .Close => { a.run(Act { c: .Quit }); true }
     }
@@ -96,6 +96,7 @@ pub fn App.live(mut a: App, mut w: x11.Window) needs { os.C, std.sys.Fs, std.sys
         if w.next(wait.to_i32())? is .Some(e) {
             a.owns = w.owns_clip
             if a.turn(move e) { stale = true }
+            if a.quit { return }
             while w.next(0)? is .Some(more) { a.owns = w.owns_clip; a.ms = ((std.perf.now_ns() - t0) / 1000000).to_i64(); if a.turn(move more) { stale = true }; if a.quit { break } }
             if a.p.c.w != std.num.max(w.w, 320) { stale = true }
             continue

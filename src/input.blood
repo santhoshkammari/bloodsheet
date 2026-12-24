@@ -127,6 +127,7 @@ fn App.type_in(mut a: App, i: u64, sym: u32, ch: u32, m: x11.Mods) {
 /// Moving in an open menu. False when the key goes to the search field.
 fn App.pop_key(mut a: App, sym: u32, ch: u32, m: x11.Mods) -> bool needs { os.C, std.sys.Fs } {
     if sym == 0xff1b { a.shut(); if a.focus == QUERY { a.leave() }; return true }
+    if (m.ctrl || m.alt) && a.pop.kind != .Search && a.shortcut(sym, m).c != .None { a.shut(); return false }
     if a.pop.kind == .FilterMenu { if sym == 0xff0d { a.run(Act { c: .FilterOk }) }; return true }
     let v = a.items(a.pop.kind)
     if v.len() == 0 { return a.pop.kind != .Search }

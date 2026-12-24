@@ -13,6 +13,7 @@ pub fn main() -> u8 {
         if std.sys.Env.var("BLOODSHEET_SCALE") is .Some(s) { k = std.f64.clamp(calc.parse_number(s) ?? k, 0.75, 4.0) }
         let a = ui.App.new(ui.Pen { c: gfx.Canvas.new(w.w, w.h), k }, book.fresh())
         a.home = move home
+        a.once = std.sys.Env.var("BLOODSHEET_ONCE") is .Some(_)
         a.dir = std.sys.Fs.resolve(".") catch { _ => a.home.clone() }
         for i in 0..4u64 {
             let d = match i { 0 => fontdata.REGULAR[0..fontdata.REGULAR.len].to_vec(), 1 => fontdata.BOLD[0..fontdata.BOLD.len].to_vec(), 2 => fontdata.ITALIC[0..fontdata.ITALIC.len].to_vec(), _ => fontdata.BOLDITALIC[0..fontdata.BOLDITALIC.len].to_vec() }

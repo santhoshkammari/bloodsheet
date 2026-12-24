@@ -124,7 +124,7 @@ fn App.read_dir(mut a: App) needs { std.sys.Fs } {
     a.list_pick = 0xffffffff
     let v: Vec<(u8, str, str)> = []
     for e in std.sys.Fs.list(a.dir) catch { _ => { a.say("This folder cannot be read."); return } } {
-        if e.hidden { continue }
+        if e.hidden || e.name.starts_with(".") { continue }
         let dir = e.kind is .Dir
         if e.kind is .Symlink { dir = try { std.sys.Fs.stat("${a.dir}/${e.name}")?.kind is .Dir } catch { _ => false } }
         let own = files.ext(e.name)

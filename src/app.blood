@@ -129,6 +129,10 @@ pub struct App {
     ask_paste: bool = false
     paste_how: Cmd = .Paste
     quit: bool = false
+    /// Says when the first frame is on screen and stops, to measure the start.
+    once: bool = false
+    /// The column a run of Tabs began in; Enter goes back to it.
+    tab_col: u64 = 0xffffffff
     /// The save box is asked for; it opens after the event.
     then_name: bool = false
     /// The user has agreed to what saving leaves out.
@@ -251,6 +255,7 @@ pub fn App.select(mut a: App, r: u64, c: u64, er: u64, ec: u64) {
         }
     }
     a.sel = z
+    a.tab_col = 0xffffffff
     a.lines[NAME].set("${calc.col_name(c)}${r + 1}")
 }
 
@@ -370,7 +375,14 @@ pub fn App.page(mut a: App, down: bool, extend: bool) {
 pub fn App.walk(mut a: App, down: bool, back: bool) needs { os.C } {
     let z = a.sel
     let merged = a.b.sheets[a.b.active].merge_at(a.r, a.c) is .Some(m) && m == z
-    if z.one() || merged { a.move_by(if !down { 0 } else if back { -1 } else { 1 }, if down { 0 } else if back { -1 } else { 1 }, false, false); return }
+    if z.one() || merged {
+        let from = a.tab_col
+        if down && !back && from != 0xffffffff { let r = a.step_row(a.r, true); a.go(r, from); return }
+        if !down && from == 0xffffffff { from = a.c }
+        a.move_by(if !down { 0 } else if back { -1 } else { 1 }, if down { 0 } else if back { -1 } else { 1 }, false, false)
+        if !down { a.tab_col = from }
+        return
+    }
     let r = a.r
     let c = a.c
     if down {
