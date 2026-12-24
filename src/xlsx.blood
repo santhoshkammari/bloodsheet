@@ -1,0 +1,614 @@
+/// Excel workbooks (.xlsx, .xlsm): reading and writing.
+namespace xlsx
+
+pub struct Broken { why: str }
+
+pub fn big() -> zip.Options {
+    zip.Options { max_entries: 65536, max_archive_bytes: 1u64 << 31, max_entry_bytes: 1u64 << 32, max_inflated_bytes: 1u64 << 33, max_inflate_bytes: 1u64 << 32 }
+}
+
+/// A part of the package, or nothing. Some writers change the case of part names.
+pub fn part(a: zip.Archive, path: str) -> Vec<u8> {
+    if a.find(path) is .Some(_) { return a.bytes(path, big()) catch { _ => [] } }
+    let want = std.text.lower(path)
+    for e in a.entries() { if std.text.lower(e.path) == want { return a.bytes(e.path, big()) catch { _ => [] } } }
+    []
+}
+
+const PALETTE: [u32; 64] = [
+    0x000000, 0xffffff, 0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0xff00ff, 0x00ffff, 0x000000, 0xffffff, 0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0xff00ff, 0x00ffff
+    0x800000, 0x008000, 0x000080, 0x808000, 0x800080, 0x008080, 0xc0c0c0, 0x808080, 0x9999ff, 0x993366, 0xffffcc, 0xccffff, 0x660066, 0xff8080, 0x0066cc, 0xccccff
+    0x000080, 0xff00ff, 0xffff00, 0x00ffff, 0x800080, 0x800000, 0x008080, 0x0000ff, 0x00ccff, 0xccffff, 0xccffcc, 0xffff99, 0x99ccff, 0xff99cc, 0xcc99ff, 0xffcc99
+    0x3366ff, 0x33cccc, 0x99cc00, 0xffcc00, 0xff9900, 0xff6600, 0x666699, 0x969696, 0x003366, 0x339966, 0x003300, 0x333300, 0x993300, 0x993366, 0x333399, 0x333333
+]
+
+pub fn indexed(i: u64) -> u32 { if i < 64 { PALETTE[i] } else { book.NONE } }
+
+pub fn hex(raw: [u8]) -> u32 {
+    let n: u32 = 0
+    for c in raw[(if raw.len > 6 { raw.len - 6 } else { 0 })..raw.len] {
+        let d: u32 = if c >= 97 && c <= 102 { c.to_u32() - 87 } else if c >= 65 && c <= 70 { c.to_u32() - 55 } else if c >= 48 && c <= 57 { c.to_u32() - 48 } else { 0 }
+        n = (n << 4) | d
+    }
+    n
+}
+
+/// Theme tint: lightness moved toward white or black.
+fn tinted(rgb: u32, tint: f64) -> u32 {
+    if tint == 0.0 { return rgb }
+    let r = ((rgb >> 16) & 255).to_f64() / 255.0
+    let g = ((rgb >> 8) & 255).to_f64() / 255.0
+    let b = (rgb & 255).to_f64() / 255.0
+    let hi = std.f64.max(r, std.f64.max(g, b))
+    let lo = std.f64.min(r, std.f64.min(g, b))
+    let l = (hi + lo) / 2.0
+    let l2 = if tint < 0.0 { l * (1.0 + tint) } else { l * (1.0 - tint) + tint }
+    let d = hi - lo
+    let s = if d == 0.0 { 0.0 } else if l > 0.5 { d / (2.0 - hi - lo) } else { d / (hi + lo) }
+    let h = if d == 0.0 { 0.0 } else if hi == r { (g - b) / d + (if g < b { 6.0 } else { 0.0 }) } else if hi == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }
+    let q = if l2 < 0.5 { l2 * (1.0 + s) } else { l2 + s - l2 * s }
+    let p = 2.0 * l2 - q
+    let out: u32 = 0
+    for k in [2.0f64, 0.0, -2.0] {
+        let t = h + k
+        if t < 0.0 { t += 6.0 }
+        if t >= 6.0 { t -= 6.0 }
+        let v = if t < 1.0 { p + (q - p) * t } else if t < 3.0 { q } else if t < 4.0 { p + (q - p) * (4.0 - t) } else { p }
+        out = (out << 8) | (v * 255.0).round().to_u32()
+    }
+    out
+}
+
+fn color(b: [u8], t: xml.Tag, theme: Vec<u32>) -> u32 {
+    let rgb = xml.attr(b, t, b"rgb")
+    let tint = xml.real(xml.attr(b, t, b"tint"), 0.0)
+    if rgb.len > 0 { return tinted(hex(rgb), tint) }
+    let th = xml.attr(b, t, b"theme")
+    if th.len > 0 { let i = xml.int(th).to_u64(); return if i < theme.len() { tinted(theme[i], tint) } else { book.NONE } }
+    let ix = xml.attr(b, t, b"indexed")
+    if ix.len > 0 { return indexed(xml.int(ix).to_u64()) }
+    book.NONE
+}
+
+fn theme_of(b: [u8]) -> Vec<u32> {
+    let c: Vec<u32> = []
+    let t = xml.next(b, 0)
+    let inside = false
+    while !t.done && c.len() < 12 {
+        if xml.is(b, t, b"clrScheme") { inside = !t.close }
+        else if inside && xml.is(b, t, b"srgbClr") { c.push(hex(xml.attr(b, t, b"val"))) }
+        else if inside && xml.is(b, t, b"sysClr") { c.push(hex(xml.attr(b, t, b"lastClr"))) }
+        t = xml.next(b, t.end)
+    }
+    // Cells number them light, dark, light, dark.
+    if c.len() < 12 { return [0xffffff, 0x000000, 0xe7e6e6, 0x44546a, 0x4472c4, 0xed7d31, 0xa5a5a5, 0xffc000, 0x5b9bd5, 0x70ad47, 0x0563c1, 0x954f72] }
+    c.swap(0, 1)
+    c.swap(2, 3)
+    c
+}
+
+pub fn builtin(id: u64) -> str {
+    match id {
+        1 => "0", 2 => "0.00", 3 => "#,##0", 4 => "#,##0.00", 5 => "$$#,##0_);($$#,##0)", 6 => "$$#,##0_);[Red]($$#,##0)", 7 => "$$#,##0.00_);($$#,##0.00)", 8 => "$$#,##0.00_);[Red]($$#,##0.00)"
+        9 => "0%", 10 => "0.00%", 11 => "0.00E+00", 12 => "# ?/?", 13 => "# ??/??", 14 => "m/d/yyyy", 15 => "d-mmm-yy", 16 => "d-mmm", 17 => "mmm-yy", 18 => "h:mm AM/PM", 19 => "h:mm:ss AM/PM"
+        20 => "h:mm", 21 => "h:mm:ss", 22 => "m/d/yyyy h:mm", 37 => "#,##0_);(#,##0)", 38 => "#,##0_);[Red](#,##0)", 39 => "#,##0.00_);(#,##0.00)", 40 => "#,##0.00_);[Red](#,##0.00)"
+        41 => "_(* #,##0_);_(* (#,##0);_(* \"-\"_);_(@_)", 42 => "_($$* #,##0_);_($$* (#,##0);_($$* \"-\"_);_(@_)", 43 => "_(* #,##0.00_);_(* (#,##0.00);_(* \"-\"??_);_(@_)", 44 => "_($$* #,##0.00_);_($$* (#,##0.00);_($$* \"-\"??_);_(@_)"
+        45 => "mm:ss", 46 => "[h]:mm:ss", 47 => "mm:ss.0", 48 => "##0.0E+0", 49 => "@"
+        _ => "General"
+    }
+}
+
+fn border_kind(raw: [u8]) -> u8 {
+    if raw.len == 0 || raw == b"none" { 0 } else if raw == b"medium" || raw == b"mediumDashed" { 2 } else if raw == b"thick" { 3 } else if raw == b"double" { 4 } else if raw == b"dotted" || raw == b"dashed" || raw == b"hair" { 5 } else { 1 }
+}
+
+/// Reads styles.xml into looks; the result maps cell format numbers to look ids.
+fn styles(mut b: book.Book, x: [u8], theme: Vec<u32>) -> Vec<u16> {
+    let codes: Map<u64, str> = Map.new()
+    let fonts: Vec<book.Look> = []
+    let fills: Vec<u32> = []
+    let edges: Vec<book.Look> = []
+    let out: Vec<u16> = []
+    let at: u8 = 0
+    let l = book.Look {}
+    let t = xml.next(x, 0)
+    while !t.done {
+        let n = x[t.from..t.to]
+        if n == b"numFmt" && !t.close { codes.insert(xml.int(xml.attr(x, t, b"numFmtId")).to_u64(), xml.text(xml.attr(x, t, b"formatCode"))) }
+        else if n == b"fonts" { at = if t.close { 0 } else { 1 } }
+        else if n == b"fills" { at = if t.close { 0 } else { 2 } }
+        else if n == b"borders" { at = if t.close { 0 } else { 3 } }
+        else if n == b"cellXfs" { at = if t.close { 0 } else { 4 } }
+        else if at == 1 {
+            let on = xml.attr(x, t, b"val")
+            let yes = !(on == b"0" || on == b"false" || on == b"none")
+            if n == b"font" { if !t.close { l = book.Look {} }; if t.close || t.empty { fonts.push(l) } }
+            else if n == b"b" && yes { l.flags |= book.BOLD }
+            else if n == b"i" && yes { l.flags |= book.ITALIC }
+            else if n == b"u" && yes { l.flags |= book.UNDER }
+            else if n == b"strike" && yes { l.flags |= book.STRIKE }
+            else if n == b"sz" { l.size = (std.f64.clamp(xml.real(on, 11.0), 1.0, 409.0) * 4.0).round().to_u16() }
+            else if n == b"color" { l.color = color(x, t, theme); if l.color == 0 && xml.attr(x, t, b"theme").len > 0 { l.color = book.NONE } }
+            else if n == b"name" { l.font = b.font_id(xml.text(on)) }
+        }
+        else if at == 2 {
+            if n == b"fill" && !t.close { fills.push(book.NONE) }
+            else if n == b"patternFill" && !t.close && xml.attr(x, t, b"patternType") == b"none" { at = 5 }
+            else if n == b"fgColor" && fills.len() > 0 { fills[fills.len() - 1] = color(x, t, theme) }
+        }
+        else if at == 5 { if n == b"fill" { at = 2; if !t.close { fills.push(book.NONE) } } }
+        else if at == 3 {
+            let k = border_kind(xml.attr(x, t, b"style"))
+            if n == b"border" { if !t.close { l = book.Look {} }; if t.close || t.empty { edges.push(l) } }
+            else if t.close {}
+            else if n == b"left" || n == b"start" { l.left = k }
+            else if n == b"right" || n == b"end" { l.right = k }
+            else if n == b"top" { l.top = k }
+            else if n == b"bottom" { l.bottom = k }
+            else if n == b"color" { let c = color(x, t, theme); l.edge = if c == book.NONE { 0 } else { c } }
+        }
+        else if at == 4 {
+            if n == b"xf" {
+                if !t.close {
+                    let fi = xml.int(xml.attr(x, t, b"fontId")).to_u64()
+                    l = if fi < fonts.len() { fonts[fi] } else { book.Look {} }
+                    let li = xml.int(xml.attr(x, t, b"fillId")).to_u64()
+                    if li < fills.len() && li != 1 { l.fill = fills[li] }
+                    let ei = xml.int(xml.attr(x, t, b"borderId")).to_u64()
+                    if ei < edges.len() { let e = edges[ei]; l.left = e.left; l.right = e.right; l.top = e.top; l.bottom = e.bottom; l.edge = e.edge }
+                    let id = xml.int(xml.attr(x, t, b"numFmtId")).to_u64()
+                    l.fmt = b.fmt_id(codes.lookup(id) ?? builtin(id))
+                }
+                if t.close || t.empty { out.push(b.look_id(l)) }
+            }
+            else if n == b"alignment" {
+                let h = xml.attr(x, t, b"horizontal")
+                l.halign = if h == b"left" { 1 } else if h == b"center" || h == b"centerContinuous" { 2 } else if h == b"right" { 3 } else { 0 }
+                let v = xml.attr(x, t, b"vertical")
+                l.valign = if v == b"top" { 1 } else if v == b"center" { 2 } else { 0 }
+                let w = xml.attr(x, t, b"wrapText")
+                if w == b"1" || w == b"true" { l.flags |= book.WRAP }
+                l.indent = std.num.min(xml.int(xml.attr(x, t, b"indent")), 15).to_u8()
+            }
+        }
+        t = xml.next(x, t.end)
+    }
+    // The first cell format is the default one: cells without a style use it.
+    if out.len() > 0 { b.looks[0] = b.looks[out[0].to_u64()] }
+    out
+}
+
+/// Shared strings go straight into the pool; returns the id of the first.
+fn strings(mut b: book.Book, x: [u8]) -> u64 {
+    let base = b.pool.ends.len()
+    b.pool.bytes.reserve(x.len / 2)
+    let t = xml.next(x, 0)
+    let skip = false
+    while !t.done {
+        let n = x[t.from..t.to]
+        if n == b"t" && !t.close && !t.empty {
+            let e = std.bytes.find_byte(x, t.end, x.len, 60)
+            if !skip { xml.unescape(x[t.end..e], mut b.pool.bytes) }
+            t = xml.next(x, e)
+            continue
+        }
+        if n == b"si" && (t.close || t.empty) { b.pool.ends.push(b.pool.bytes.len().to_u32()) }
+        else if n == b"rPh" { skip = !t.close }
+        t = xml.next(x, t.end)
+    }
+    base
+}
+
+/// "BC23" as (row, column), zero based.
+pub fn place(raw: [u8]) -> (u64, u64) {
+    let c: u64 = 0
+    let r: u64 = 0
+    for x in raw {
+        if x >= 65 && x <= 90 { c = c * 26 + (x - 64).to_u64() } else if x >= 97 && x <= 122 { c = c * 26 + (x - 96).to_u64() }
+        else if x >= 48 && x <= 57 { r = r * 10 + (x - 48).to_u64() }
+        else if x != 36 { break }
+    }
+    (std.num.min(std.num.max(r, 1) - 1, 0xffffff), std.num.min(std.num.max(c, 1) - 1, 16383))
+}
+
+pub fn area(raw: [u8]) -> book.Area {
+    let i = std.bytes.find_byte(raw, 0, raw.len, 58)
+    let a = place(raw[0..i])
+    let z = if i < raw.len { place(raw[i + 1..raw.len]) } else { a }
+    book.Area { r0: a.0, c0: a.1, r1: z.0, c1: z.1 }
+}
+
+pub fn chars_px(w: f64) -> u16 { std.f64.clamp((w * 7.0).round(), 0.0, 2000.0).to_u16() }
+
+fn sheet(mut b: book.Book, sh: u64, x: [u8], xf: Vec<u16>, base: u64, count: u64) {
+    let r: u64 = 0
+    let c: u64 = 0
+    let next_row: u64 = 0
+    let hidden: Vec<u64> = []
+    let shared: Map<u64, (u32, u64, u64)> = Map.new()
+    let buf: Vec<u8> = []
+    let t = xml.next(x, 0)
+    while !t.done {
+        let n = x[t.from..t.to]
+        if n == b"c" && !t.close {
+            let ref = xml.attr(x, t, b"r")
+            if ref.len > 0 { c = place(ref).1 }
+            let st = xml.int(xml.attr(x, t, b"s")).to_u64()
+            let look = if st < xf.len() { xf[st] } else { 0 }
+            let kind = xml.attr(x, t, b"t")
+            let v = cell.EMPTY
+            if !t.empty {
+                let formula: Option<(u32, i32, i32)> = .None
+                let u = xml.next(x, t.end)
+                buf.clear()
+                let typed = false
+                while !u.done && !xml.is(x, u, b"c") {
+                    if !u.close && !u.empty && xml.is(x, u, b"v") {
+                        let e = std.bytes.find_byte(x, u.end, x.len, 60)
+                        let raw = x[u.end..e]
+                        if kind == b"s" { let i = xml.int(raw).to_u64(); if i < count { v = cell.str_at(base + i) } }
+                        else if kind == b"b" { v = cell.truth(raw == b"1") }
+                        else if kind == b"e" { v = cell.error(cell.NA); for i in 0..7u64 { let name: [u8] = cell.ERRORS[i]; if raw == name { v = cell.error(i.to_u8()) } } }
+                        else if kind == b"str" { v = cell.str_at(b.pool.add(xml.text(raw))) }
+                        else if kind == b"d" { v = b.pack(entry.read(std.text.replace(xml.text(raw), "T", " "), "General", 45000.0).val) }
+                        else { let f = xml.real(raw, std.f64.NAN); if f == f { v = cell.num(f) } }
+                    } else if !u.close && !u.empty && xml.is(x, u, b"t") {
+                        let e = std.bytes.find_byte(x, u.end, x.len, 60)
+                        xml.unescape(x[u.end..e], mut buf)
+                        typed = true
+                    } else if !u.close && xml.is(x, u, b"f") {
+                        let si = xml.int(xml.attr(x, u, b"si")).to_u64()
+                        let is_shared = xml.attr(x, u, b"t") == b"shared"
+                        let e = if u.empty { u.end } else { std.bytes.find_byte(x, u.end, x.len, 60) }
+                        if e > u.end {
+                            let id = b.pool.add(xml.text(x[u.end..e])).to_u32()
+                            formula = .Some((id, 0, 0))
+                            if is_shared { shared.insert(si, (id, r, c)) }
+                        } else if is_shared { if shared.lookup(si) is .Some(m) {
+                            formula = .Some((m.0, (r.to_i64() - m.1.to_i64()).to_i32(), (c.to_i64() - m.2.to_i64()).to_i32()))
+                        } }
+                    }
+                    u = xml.next(x, u.end)
+                }
+                if typed { v = cell.str_at(b.pool.add(buf)) }
+                if formula is .Some(f) { v = cell.calc(b.load_formula(f.0, sh, f.1, f.2, v)) }
+                t = u
+            }
+            b.sheets[sh].load(r, c, v, look)
+            c += 1
+        }
+        else if n == b"row" && !t.close {
+            let ref = xml.attr(x, t, b"r")
+            r = if ref.len > 0 { std.num.max(xml.int(ref), 1).to_u64() - 1 } else { next_row }
+            next_row = r + 1
+            c = 0
+            let ht = xml.attr(x, t, b"ht")
+            if ht.len > 0 { let px = (xml.real(ht, 15.0) * 4.0 / 3.0).round().to_u16(); if px != 20 { b.sheets[sh].shape.heights.insert(r.to_u32(), px) } }
+            if xml.attr(x, t, b"hidden") == b"1" { hidden.push(r) }
+            let st = xml.attr(x, t, b"s")
+            if st.len > 0 && xml.attr(x, t, b"customFormat") == b"1" { let i = xml.int(st).to_u64(); if i < xf.len() { b.sheets[sh].shape.row_looks.insert(r.to_u32(), xf[i]) } }
+        }
+        else if n == b"col" && !t.close {
+            let lo = std.num.max(xml.int(xml.attr(x, t, b"min")), 1).to_u64() - 1
+            let hi = std.num.min(xml.int(xml.attr(x, t, b"max")).to_u64(), 16384)
+            let gone = xml.attr(x, t, b"hidden") == b"1"
+            let w = xml.attr(x, t, b"width")
+            let st = xml.int(xml.attr(x, t, b"style")).to_u64()
+            for k in lo..std.num.max(lo, hi) {
+                if gone || w.len > 0 { b.sheets[sh].shape.widths.insert(k.to_u32(), if gone { 0 } else { chars_px(xml.real(w, 9.14)) }) }
+                if st > 0 && st < xf.len() { b.sheets[sh].shape.col_looks.insert(k.to_u32(), xf[st]) }
+            }
+        }
+        else if n == b"sheetFormatPr" { let w = xml.real(xml.attr(x, t, b"defaultColWidth"), 0.0); if w > 0.0 { b.sheets[sh].default_width = chars_px(w) } }
+        else if n == b"sheetView" && !t.close { if xml.attr(x, t, b"showGridLines") == b"0" { b.sheets[sh].gridlines = false } }
+        else if n == b"pane" && xml.attr(x, t, b"state") == b"frozen" {
+            b.sheets[sh].shape.freeze_cols = std.num.min(xml.real(xml.attr(x, t, b"xSplit"), 0.0), 100.0).to_u64()
+            b.sheets[sh].shape.freeze_rows = std.num.min(xml.real(xml.attr(x, t, b"ySplit"), 0.0), 100.0).to_u64()
+        }
+        else if n == b"mergeCell" && !t.close { b.sheets[sh].shape.merges.push(area(xml.attr(x, t, b"ref"))) }
+        else if n == b"autoFilter" && !t.close { b.sheets[sh].shape.filter = .Some(area(xml.attr(x, t, b"ref"))) }
+        else if !t.close {
+            if n == b"drawing" { b.lose("charts and pictures") }
+            else if n == b"conditionalFormatting" { b.lose("conditional formatting") }
+            else if n == b"dataValidations" { b.lose("data validation") }
+            else if n == b"tableParts" { b.lose("tables") }
+            else if n == b"legacyDrawing" { b.lose("comments") }
+            else if n == b"hyperlinks" { b.lose("links") }
+        }
+        t = xml.next(x, t.end)
+    }
+    if hidden.len() > 0 { b.sheets[sh].hide_rows(hidden) }
+}
+
+/// Path of a part named in a relationship file.
+fn resolve(target: str) -> str {
+    if target.starts_with("/") { target[1..target.len].clone() } else { "xl/$target" }
+}
+
+/// Relationship ids to targets.
+pub fn links(x: [u8]) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    let t = xml.next(x, 0)
+    while !t.done {
+        if xml.is(x, t, b"Relationship") && !t.close { m.insert(xml.text(xml.attr(x, t, b"Id")), resolve(xml.text(xml.attr(x, t, b"Target")))) }
+        t = xml.next(x, t.end)
+    }
+    m
+}
+
+pub fn read(a: zip.Archive) -> book.Book fails { Broken } {
+    let wb = part(a, "xl/workbook.xml")
+    if wb.len() == 0 { fail Broken { why: "The workbook part is missing or damaged." } }
+    let rels = links(part(a, "xl/_rels/workbook.xml.rels"))
+    let b = book.Book {}
+    let theme = theme_of(part(a, "xl/theme/theme1.xml"))
+    let xf = styles(mut b, part(a, "xl/styles.xml"), theme)
+    let base = strings(mut b, part(a, "xl/sharedStrings.xml"))
+    let count = b.pool.ends.len() - base
+    if a.find("xl/vbaProject.bin") is .Some(_) { b.lose("macros") }
+    for e in a.entries() { if e.path.starts_with("xl/pivotTables") { b.lose("pivot tables") } }
+    let paths: Vec<str> = []
+    let x: [u8] = wb
+    let t = xml.next(x, 0)
+    while !t.done {
+        if xml.is(x, t, b"sheet") && !t.close {
+            let state = xml.attr(x, t, b"state")
+            b.sheets.push(book.Sheet { name: xml.text(xml.attr(x, t, b"name")), hidden: state == b"hidden" || state == b"veryHidden" })
+            paths.push(rels.lookup(xml.text(xml.attr(x, t, b"id"))) ?? "")
+        }
+        else if xml.is(x, t, b"workbookView") && !t.close { b.active = xml.int(xml.attr(x, t, b"activeTab")).to_u64() }
+        else if xml.is(x, t, b"workbookPr") && !t.close { let d = xml.attr(x, t, b"date1904"); if d == b"1" || d == b"true" { b.base1904 = true } }
+        else if xml.is(x, t, b"definedName") && !t.close && !t.empty {
+            let e = std.bytes.find_byte(x, t.end, x.len, 60)
+            let name = xml.text(xml.attr(x, t, b"name"))
+            if !name.starts_with("_xlnm.") { b.names.push((name, xml.text(x[t.end..e]), book.NONE)) }
+        }
+        t = xml.next(x, t.end)
+    }
+    if b.sheets.len() == 0 { fail Broken { why: "The workbook has no sheets." } }
+    for i in 0..paths.len() {
+        let s = part(a, paths[i])
+        sheet(mut b, i, s, xf, base, count)
+    }
+    b.settle()
+    b
+}
+
+// ---- writing
+
+const HEAD: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+const MAIN: str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+const REL: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+pub fn say(mut out: Vec<u8>, s: str) { out.push_str(s) }
+
+fn put_color(mut out: Vec<u8>, tag: str, c: u32) { say(mut out, "<$tag rgb=\"FF${hex6(c)}\"/>") }
+
+pub fn hex6(c: u32) -> str {
+    let out: Vec<u8> = []
+    for i in 0..6u32 { let d = ((c >> (20 - i * 4)) & 15).to_u8(); out.push(if d < 10 { 48 + d } else { 55 + d }) }
+    std.text.from_utf8_lossy(out)
+}
+
+fn border_name(k: u8) -> str { match k { 2 => "medium", 3 => "thick", 4 => "double", 5 => "dashed", _ => "thin" } }
+
+fn write_styles(b: book.Book) -> Vec<u8> {
+    let o: Vec<u8> = []
+    let fonts: Vec<u8> = []
+    let fills: Vec<u8> = []
+    let edges: Vec<u8> = []
+    let xfs: Vec<u8> = []
+    say(mut o, "$HEAD<styleSheet xmlns=\"$MAIN\">")
+    if b.fmts.len() > 1 {
+        say(mut o, "<numFmts count=\"${b.fmts.len() - 1}\">")
+        for i in 1..b.fmts.len() { say(mut o, "<numFmt numFmtId=\"${163 + i}\" formatCode=\""); xml.push(mut o, b.fmts[i]); say(mut o, "\"/>") }
+        say(mut o, "</numFmts>")
+    }
+    // One font, fill and border per look keeps the numbering plain.
+    for l in b.looks {
+        let i = xfs.len()
+        say(mut fonts, "<font>")
+        if l.flags & book.BOLD != 0 { say(mut fonts, "<b/>") }
+        if l.flags & book.ITALIC != 0 { say(mut fonts, "<i/>") }
+        if l.flags & book.STRIKE != 0 { say(mut fonts, "<strike/>") }
+        if l.flags & book.UNDER != 0 { say(mut fonts, "<u/>") }
+        say(mut fonts, "<sz val=\"${numfmt.exact(l.size.to_f64() / 4.0)}\"/>")
+        if l.color != book.NONE { put_color(mut fonts, "color", l.color) }
+        say(mut fonts, "<name val=\"")
+        xml.push(mut fonts, b.fonts[l.font.to_u64()])
+        say(mut fonts, "\"/></font>")
+        if l.fill == book.NONE { say(mut fills, "<fill><patternFill patternType=\"none\"/></fill>") }
+        else { say(mut fills, "<fill><patternFill patternType=\"solid\">"); put_color(mut fills, "fgColor", l.fill); say(mut fills, "</patternFill></fill>") }
+        say(mut edges, "<border>")
+        for e in [("left", l.left), ("right", l.right), ("top", l.top), ("bottom", l.bottom)] {
+            if e.1 == 0 { say(mut edges, "<${e.0}/>") }
+            else { say(mut edges, "<${e.0} style=\"${border_name(e.1)}\">"); put_color(mut edges, "color", l.edge); say(mut edges, "</${e.0}>") }
+        }
+        say(mut edges, "<diagonal/></border>")
+    }
+    for i in 0..b.looks.len() {
+        let l = b.looks[i]
+        let fmt = if l.fmt == 0 { 0 } else { 163 + l.fmt }
+        say(mut xfs, "<xf numFmtId=\"$fmt\" fontId=\"$i\" fillId=\"${if l.fill == book.NONE { 0 } else { i + 2 }}\" borderId=\"$i\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\"")
+        if l.halign | l.valign | l.indent | (l.flags & book.WRAP) == 0 { say(mut xfs, "/>"); continue }
+        say(mut xfs, " applyAlignment=\"1\"><alignment")
+        if l.halign != 0 { say(mut xfs, " horizontal=\"${match l.halign { 1 => "left", 2 => "center", _ => "right" }}\"") }
+        if l.valign != 0 { say(mut xfs, " vertical=\"${if l.valign == 1 { "top" } else { "center" }}\"") }
+        if l.flags & book.WRAP != 0 { say(mut xfs, " wrapText=\"1\"") }
+        if l.indent != 0 { say(mut xfs, " indent=\"${l.indent}\"") }
+        say(mut xfs, "/></xf>")
+    }
+    let n = b.looks.len()
+    say(mut o, "<fonts count=\"$n\">"); o.push_bytes(fonts)
+    say(mut o, "</fonts><fills count=\"${n + 2}\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill>"); o.push_bytes(fills)
+    say(mut o, "</fills><borders count=\"$n\">"); o.push_bytes(edges)
+    say(mut o, "</borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"$n\">"); o.push_bytes(xfs)
+    say(mut o, "</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>")
+    o
+}
+
+fn push_num(mut o: Vec<u8>, n: u64) {
+    let d: [u8; 20] = [0; 20]
+    let i: u64 = 20
+    let x = n
+    loop { i -= 1; d[i] = (48 + x % 10).to_u8(); x = x / 10; if x == 0 { break } }
+    o.push_bytes(d[i..20])
+}
+
+fn write_sheet(mut b: book.Book, sh: u64, mut used: Vec<u32>, mut order: Vec<u32>) -> Vec<u8> needs { os.C } {
+    let o: Vec<u8> = []
+    b.sheets[sh].finish_reading()
+    let rows = b.sheets[sh].rows()
+    let width = b.sheets[sh].width()
+    say(mut o, "$HEAD<worksheet xmlns=\"$MAIN\" xmlns:r=\"$REL\"><sheetViews><sheetView workbookViewId=\"0\"")
+    if !b.sheets[sh].gridlines { say(mut o, " showGridLines=\"0\"") }
+    if sh == b.active { say(mut o, " tabSelected=\"1\"") }
+    let fr = b.sheets[sh].shape.freeze_rows
+    let fc = b.sheets[sh].shape.freeze_cols
+    if fr + fc > 0 {
+        say(mut o, "><pane")
+        if fc > 0 { say(mut o, " xSplit=\"$fc\"") }
+        if fr > 0 { say(mut o, " ySplit=\"$fr\"") }
+        say(mut o, " topLeftCell=\"${calc.col_name(fc)}${fr + 1}\" activePane=\"${if fr > 0 && fc > 0 { "bottomRight" } else if fr > 0 { "bottomLeft" } else { "topRight" }}\" state=\"frozen\"/></sheetView></sheetViews>")
+    } else { say(mut o, "/></sheetViews>") }
+    say(mut o, "<sheetFormatPr defaultRowHeight=\"15\"")
+    if b.sheets[sh].default_width != 64 { say(mut o, " defaultColWidth=\"${numfmt.exact(b.sheets[sh].default_width.to_f64() / 7.0)}\"") }
+    say(mut o, "/>")
+    if b.sheets[sh].shape.widths.len() + b.sheets[sh].shape.col_looks.len() > 0 {
+        let any = false
+        for c in 0..std.num.max(width, 1024) {
+            let pc = b.sheets[sh].col(c).to_u32()
+            let w = b.sheets[sh].shape.widths.lookup(pc)
+            let l = b.sheets[sh].shape.col_looks.lookup(pc) ?? 0
+            if w is .None && l == 0 { continue }
+            if !any { say(mut o, "<cols>"); any = true }
+            let px = w ?? b.sheets[sh].default_width
+            say(mut o, "<col min=\"${c + 1}\" max=\"${c + 1}\" width=\"${numfmt.exact(px.to_f64() / 7.0)}\" customWidth=\"1\"")
+            if l != 0 { say(mut o, " style=\"$l\"") }
+            say(mut o, if px == 0 { " hidden=\"1\"/>" } else { "/>" })
+        }
+        if any { say(mut o, "</cols>") }
+    }
+    say(mut o, "<sheetData>")
+    let names: Vec<str> = []
+    for c in 0..width { names.push(calc.col_name(c)) }
+    let plain_rows = b.sheets[sh].shape.heights.len() + b.sheets[sh].shape.row_looks.len() == 0 && b.sheets[sh].shape.shown is .None
+    for r in 0..rows {
+        let mark = o.len()
+        say(mut o, "<row r=\"")
+        push_num(mut o, r + 1)
+        o.push(34)
+        let keep = false
+        if !plain_rows {
+            let pr = b.sheets[sh].row(r).to_u32()
+            if b.sheets[sh].shape.heights.lookup(pr) is .Some(h) { say(mut o, " ht=\"${numfmt.exact(h.to_f64() * 0.75)}\" customHeight=\"1\""); keep = true }
+            if b.sheets[sh].shape.row_looks.lookup(pr) is .Some(l) { say(mut o, " s=\"$l\" customFormat=\"1\""); keep = true }
+            let k = b.sheets[sh].line_of(r)
+            if k >= b.sheets[sh].lines() || b.sheets[sh].line(k) != r { say(mut o, " hidden=\"1\""); keep = true }
+        }
+        o.push(62)
+        for c in 0..width {
+            let raw = b.sheets[sh].at(r, c)
+            let look = b.sheets[sh].look(r, c)
+            if raw == cell.EMPTY && look == 0 { continue }
+            let val = if cell.kind(raw) == cell.STR { cell.Val.Empty } else { b.value(sh, r, c) }
+            if look == 0 && cell.kind(raw) != cell.STR && cell.kind(raw) != cell.CALC && val is .Empty { continue }
+            keep = true
+            say(mut o, "<c r=\"")
+            say(mut o, names[c])
+            push_num(mut o, r + 1)
+            o.push(34)
+            if look != 0 { say(mut o, " s=\""); push_num(mut o, look.to_u64()); o.push(34) }
+            if raw == cell.EMPTY { say(mut o, "/>"); continue }
+            if cell.kind(raw) == cell.STR {
+                let id = cell.payload(raw)
+                while used.len() <= id { used.push(book.NONE) }
+                if used[id] == book.NONE { used[id] = order.len().to_u32(); order.push(id.to_u32()) }
+                say(mut o, " t=\"s\"><v>")
+                push_num(mut o, used[id].to_u64())
+                say(mut o, "</v></c>")
+                continue
+            }
+            let f = cell.kind(raw) == cell.CALC
+            match val {
+                .Str(_) => say(mut o, if f { " t=\"str\">" } else { " t=\"inlineStr\">" })
+                .Bool(_) => say(mut o, " t=\"b\">")
+                .Err(_) => say(mut o, " t=\"e\">")
+                _ => say(mut o, ">")
+            }
+            if f { say(mut o, "<f>"); xml.push(mut o, b.formula_text(cell.payload(raw))); say(mut o, "</f>") }
+            match val {
+                .Num(x) => { say(mut o, "<v>"); say(mut o, numfmt.exact(x)); say(mut o, "</v>") }
+                .Str(s) => if f { say(mut o, "<v>"); xml.push(mut o, s); say(mut o, "</v>") } else { say(mut o, "<is><t xml:space=\"preserve\">"); xml.push(mut o, s); say(mut o, "</t></is>") }
+                .Bool(x) => say(mut o, if x { "<v>1</v>" } else { "<v>0</v>" })
+                .Err(e) => { say(mut o, "<v>"); say(mut o, cell.ERRORS[(if e == cell.CIRC { cell.REF } else { e }).to_u64()]); say(mut o, "</v>") }
+                .Empty => {}
+            }
+            say(mut o, "</c>")
+        }
+        if keep { say(mut o, "</row>") } else { o.truncate(mark) }
+    }
+    say(mut o, "</sheetData>")
+    if b.sheets[sh].shape.filter is .Some(a) { say(mut o, "<autoFilter ref=\"${area_name(a)}\"/>") }
+    let merges = b.sheets[sh].shape.merges.clone()
+    if merges.len() > 0 {
+        say(mut o, "<mergeCells count=\"${merges.len()}\">")
+        for m in merges { say(mut o, "<mergeCell ref=\"${area_name(m)}\"/>") }
+        say(mut o, "</mergeCells>")
+    }
+    say(mut o, "</worksheet>")
+    o
+}
+
+pub fn area_name(a: book.Area) -> str {
+    let one = "${calc.col_name(a.c0)}${a.r0 + 1}"
+    if a.one() { one } else { "$one:${calc.col_name(a.c1)}${a.r1 + 1}" }
+}
+
+pub fn write(mut b: book.Book) -> Vec<u8> needs { os.C } fails { Broken } {
+    for s in b.sheets { if s.rows() > 1048576 { fail Broken { why: "Excel files hold 1,048,576 rows and ${s.name} has more. Save as CSV instead." } } }
+    let a = zip.Archive.new()
+    let types: Vec<u8> = []
+    let wb: Vec<u8> = []
+    let rels: Vec<u8> = []
+    let used: Vec<u32> = []
+    let order: Vec<u32> = []
+    let kind = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+    say(mut types, "$HEAD<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"$kind.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"$kind.styles+xml\"/><Override PartName=\"/xl/sharedStrings.xml\" ContentType=\"$kind.sharedStrings+xml\"/>")
+    say(mut wb, "$HEAD<workbook xmlns=\"$MAIN\" xmlns:r=\"$REL\"><bookViews><workbookView activeTab=\"${b.active}\"/></bookViews><sheets>")
+    say(mut rels, "$HEAD<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+    let n = b.sheets.len()
+    // Looks can be added while sheets are written out, so styles come last.
+    for i in 0..n {
+        let x = write_sheet(mut b, i, mut used, mut order)
+        a.put("xl/worksheets/sheet${i + 1}.xml", x, .Deflated) catch { _ => { fail Broken { why: "Could not pack the sheet." } } }
+        say(mut types, "<Override PartName=\"/xl/worksheets/sheet${i + 1}.xml\" ContentType=\"$kind.worksheet+xml\"/>")
+        say(mut wb, "<sheet name=\"")
+        xml.push(mut wb, b.sheets[i].name)
+        say(mut wb, "\" sheetId=\"${i + 1}\"${if b.sheets[i].hidden { " state=\"hidden\"" } else { "" }} r:id=\"rId${i + 1}\"/>")
+        say(mut rels, "<Relationship Id=\"rId${i + 1}\" Type=\"$REL/worksheet\" Target=\"worksheets/sheet${i + 1}.xml\"/>")
+    }
+    say(mut wb, "</sheets>")
+    if b.names.len() > 0 {
+        say(mut wb, "<definedNames>")
+        for i in 0..b.names.len() { say(mut wb, "<definedName name=\""); xml.push(mut wb, b.names[i].0); say(mut wb, "\">"); xml.push(mut wb, b.name_text(i)); say(mut wb, "</definedName>") }
+        say(mut wb, "</definedNames>")
+    }
+    say(mut wb, "</workbook>")
+    say(mut types, "</Types>")
+    say(mut rels, "<Relationship Id=\"rId${n + 1}\" Type=\"$REL/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId${n + 2}\" Type=\"$REL/sharedStrings\" Target=\"sharedStrings.xml\"/></Relationships>")
+    let sst: Vec<u8> = []
+    say(mut sst, "$HEAD<sst xmlns=\"$MAIN\">")
+    for id in order { say(mut sst, "<si><t xml:space=\"preserve\">"); xml.push(mut sst, b.pool.get(id.to_u64())); say(mut sst, "</t></si>") }
+    say(mut sst, "</sst>")
+    let root: Vec<u8> = []
+    say(mut root, "$HEAD<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"$REL/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")
+    let bad = Broken { why: "Could not pack the workbook." }
+    a.put("[Content_Types].xml", types, .Deflated) catch { _ => { fail bad.clone() } }
+    a.put("_rels/.rels", root, .Deflated) catch { _ => { fail bad.clone() } }
+    a.put("xl/workbook.xml", wb, .Deflated) catch { _ => { fail bad.clone() } }
+    a.put("xl/_rels/workbook.xml.rels", rels, .Deflated) catch { _ => { fail bad.clone() } }
+    a.put("xl/styles.xml", write_styles(b), .Deflated) catch { _ => { fail bad.clone() } }
+    a.put("xl/sharedStrings.xml", sst, .Deflated) catch { _ => { fail bad.clone() } }
+    a.to_bytes()
+}

@@ -1,0 +1,36 @@
+namespace bloodsheet
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe, os.C } {
+        if modes.run(std.os.args()) is .Some(code) { return code }
+        let t0 = std.perf.now_ns()
+        let home = std.sys.Env.var("HOME") ?? ""
+        let auth = std.sys.Fs.read(std.sys.Env.var("XAUTHORITY") ?? "$home/.Xauthority") catch { _ => Vec<u8>.new() }
+        let w = try { x11.Window.open(std.sys.Env.var("DISPLAY") ?? "", auth, "bloodsheet", 1366, 700)? } catch {
+            x11.NoDisplay { why } => { std.sys.Stdio.eprintln(why); return 1 }
+        }
+        let t1 = std.perf.now_ns()
+        let fs = font.Fonts {}
+        fs.faces.push(font.Face.parse(fontdata.REGULAR[0..fontdata.REGULAR.len].to_vec()) catch { font.BadFont { why } => { std.sys.Stdio.eprintln(why); return 1 } })
+        let c = gfx.Canvas.new(1366, 700)
+        let y: i64 = 20
+        for i in 0..40u64 {
+            let _ = fs.draw(mut c, font.style(0, 14.0), 10.0, y, "The quick brown fox jumps over the lazy dog 0123456789 ROW $i", 0x202020)
+            y += 17
+        }
+        c.panel(600, 200, 300, 200, 8, 0xf3f2f1, 0xc0c0c0)
+        let t2 = std.perf.now_ns()
+        loop {
+            match w.next(5000) catch { _ => return 1 } {
+                .Some(.Expose) => w.present(c.px, c.w, c.h)
+                .Some(.Shown) => break
+                .Some(_) => ()
+                .None => break
+            }
+        }
+        let t3 = std.perf.now_ns()
+        std.sys.Stdio.eprintln("connect ${(t1 - t0) / 1000}us draw ${(t2 - t1) / 1000}us show ${(t3 - t2) / 1000}us")
+        if std.os.args().len() > 1 { let _ = w.next(3000) ?? .None; let _ = w.next(3000) ?? .None }
+    }
+    0
+}

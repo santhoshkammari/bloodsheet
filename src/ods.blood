@@ -1,0 +1,251 @@
+/// OpenDocument spreadsheets (.ods): reading.
+namespace ods
+
+/// "of:=SUM([.A1:.B2];1)" to "SUM(A1:B2,1)".
+pub fn formula(raw: str) -> str {
+    let s: [u8] = raw
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len && s[i] != 61 { i += 1 }
+    i += 1
+    let quoted = false
+    while i < s.len {
+        let c = s[i]
+        if c == 34 { quoted = !quoted }
+        if !quoted && c == 91 {
+            let e = std.bytes.find_byte(s, i, s.len, 93)
+            let start = out.len()
+            // Sheet names come before the dot; the second end of a range repeats none.
+            let part = i + 1
+            for k in i + 1..e + 1 {
+                if k == e || s[k] == 58 {
+                    let r = std.text.from_utf8_lossy(s[part..k])
+                    let dot = r.len
+                    while dot > 0 && r.byte(dot - 1) != 46 { dot -= 1 }
+                    if out.len() > start { out.push(58) }
+                    if dot > 1 { let n = r[0..dot - 1].clone(); let from: u64 = if n.starts_with("$") { 1 } else { 0 }; out.push_bytes(n[from..n.len]); out.push(33) }
+                    out.push_bytes(r[dot..r.len])
+                    part = k + 1
+                }
+            }
+            i = e + 1
+            continue
+        }
+        out.push(if !quoted && c == 59 { 44 } else { c })
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// "1.25cm" or "0.8in" in pixels.
+fn px(raw: [u8]) -> u16 {
+    let n: u64 = 0
+    while n < raw.len && (raw[n] == 46 || (raw[n] >= 48 && raw[n] <= 57)) { n += 1 }
+    let unit = raw[n..raw.len]
+    let k = if unit == b"in" { 96.0 } else if unit == b"cm" { 37.795 } else if unit == b"mm" { 3.7795 } else if unit == b"pt" { 1.3333 } else { 1.0 }
+    std.f64.clamp((xml.real(raw[0..n], 0.0) * k).round(), 0.0, 2000.0).to_u16()
+}
+
+struct Styles { looks: Map<str, u16> = Map.new(), sizes: Map<str, u16> = Map.new(), codes: Map<str, str> = Map.new() }
+
+fn styles(mut b: book.Book, x: [u8], mut st: Styles) {
+    let t = xml.next(x, 0)
+    let name = ""
+    let l = book.Look {}
+    let family: [u8] = b""
+    let code = ""
+    let code_name = ""
+    while !t.done {
+        let n = x[t.from..t.to]
+        if n == b"style" {
+            if !t.close {
+                name = xml.text(xml.attr(x, t, b"name"))
+                family = xml.attr(x, t, b"family")
+                let up = xml.text(xml.attr(x, t, b"parent-style-name"))
+                l = if st.looks.lookup(up) is .Some(p) { b.looks[p.to_u64()] } else { book.Look {} }
+                if st.codes.lookup(xml.text(xml.attr(x, t, b"data-style-name"))) is .Some(c) { l.fmt = b.fmt_id(c) }
+            }
+            if (t.close || t.empty) && family == b"table-cell" { st.looks.insert(name.clone(), b.look_id(l)) }
+        }
+        else if n == b"table-column-properties" { let w = xml.attr(x, t, b"column-width"); if w.len > 0 { st.sizes.insert(name.clone(), px(w)) } }
+        else if n == b"table-row-properties" { let h = xml.attr(x, t, b"row-height"); if h.len > 0 && xml.attr(x, t, b"use-optimal-row-height") != b"true" { st.sizes.insert(name.clone(), px(h)) } }
+        else if n == b"table-cell-properties" {
+            let f = xml.attr(x, t, b"background-color")
+            if f.len == 7 { l.fill = xlsx.hex(f) }
+            if xml.attr(x, t, b"wrap-option") == b"wrap" { l.flags |= book.WRAP }
+            for e in [(0u8, b"border"[0..6]), (1, b"border-top"[0..10]), (2, b"border-right"[0..12]), (3, b"border-bottom"[0..13]), (4, b"border-left"[0..11])] {
+                let v = xml.attr(x, t, e.1)
+                if v.len == 0 { continue }
+                let k: u8 = if v == b"none" { 0 } else { 1 }
+                if k == 1 && v.len > 7 { l.edge = xlsx.hex(v) }
+                if e.0 == 0 || e.0 == 1 { l.top = k }
+                if e.0 == 0 || e.0 == 2 { l.right = k }
+                if e.0 == 0 || e.0 == 3 { l.bottom = k }
+                if e.0 == 0 || e.0 == 4 { l.left = k }
+            }
+        }
+        else if n == b"paragraph-properties" {
+            let a = xml.attr(x, t, b"text-align")
+            l.halign = if a == b"center" { 2 } else if a == b"end" || a == b"right" { 3 } else if a == b"start" || a == b"left" { 1 } else { l.halign }
+        }
+        else if n == b"text-properties" && code_name.len == 0 {
+            if xml.attr(x, t, b"font-weight") == b"bold" { l.flags |= book.BOLD }
+            if xml.attr(x, t, b"font-style") == b"italic" { l.flags |= book.ITALIC }
+            let u = xml.attr(x, t, b"text-underline-style")
+            if u.len > 0 && u != b"none" { l.flags |= book.UNDER }
+            let k = xml.attr(x, t, b"text-line-through-style")
+            if k.len > 0 && k != b"none" { l.flags |= book.STRIKE }
+            let c = xml.attr(x, t, b"color")
+            if c.len == 7 { l.color = xlsx.hex(c); if l.color == 0 { l.color = book.NONE } }
+            let z = xml.attr(x, t, b"font-size")
+            if z.len > 2 && z[z.len - 1] == 116 { l.size = (std.f64.clamp(xml.real(z[0..z.len - 2], 11.0), 1.0, 409.0) * 4.0).round().to_u16() }
+        }
+        else if n == b"number-style" || n == b"percentage-style" || n == b"currency-style" || n == b"date-style" || n == b"time-style" {
+            if !t.close { code = ""; code_name = xml.text(xml.attr(x, t, b"name")) } else { st.codes.insert(code_name.clone(), code.clone()); code_name = "" }
+        }
+        else if code_name.len > 0 && !t.close {
+            let long = xml.attr(x, t, b"style") == b"long"
+            if n == b"number" || n == b"scientific-number" {
+                if xml.attr(x, t, b"grouping") == b"true" { code = "$code#,##0" } else { code = "${code}0" }
+                let d = xml.int(xml.attr(x, t, b"decimal-places")).to_u64()
+                if d > 0 { code = "$code." }
+                for _ in 0..std.num.min(d, 15) { code = "${code}0" }
+                if n == b"scientific-number" { code = "${code}E+00" }
+            }
+            else if n == b"year" { code = if long { "${code}yyyy" } else { "${code}yy" } }
+            else if n == b"month" { let w = xml.attr(x, t, b"textual") == b"true"; code = if w && long { "${code}mmmm" } else if w { "${code}mmm" } else if long { "${code}mm" } else { "${code}m" } }
+            else if n == b"day" { code = if long { "${code}dd" } else { "${code}d" } }
+            else if n == b"day-of-week" { code = if long { "${code}dddd" } else { "${code}ddd" } }
+            else if n == b"hours" { code = if long { "${code}hh" } else { "${code}h" } }
+            else if n == b"minutes" { code = if long { "${code}mm" } else { "${code}m" } }
+            else if n == b"seconds" { code = if long { "${code}ss" } else { "${code}s" } }
+            else if n == b"am-pm" { code = "${code}AM/PM" }
+            else if (n == b"text" || n == b"currency-symbol") && !t.empty {
+                let e = std.bytes.find_byte(x, t.end, x.len, 60)
+                let s = xml.text(x[t.end..e])
+                let plain = s == "%" || s == "/" || s == "-" || s == " " || s == ":" || s == "." || s == "," || s == "$$"
+                code = if plain { "$code$s" } else { "$code\"$s\"" }
+            }
+        }
+        t = xml.next(x, t.end)
+    }
+}
+
+/// "2026-01-31T10:00:00" to a serial number.
+fn date(raw: [u8]) -> f64 {
+    if raw.len < 10 { return 0.0 }
+    let d = dates.serial(xml.int(raw[0..4]), xml.int(raw[5..7]), xml.int(raw[8..10]))
+    if raw.len >= 19 { d + (xml.int(raw[11..13]).to_f64() * 3600.0 + xml.int(raw[14..16]).to_f64() * 60.0 + xml.real(raw[17..raw.len], 0.0)) / 86400.0 } else { d }
+}
+
+/// "PT12H30M00S" to days.
+fn time(raw: [u8]) -> f64 {
+    let v = 0.0
+    let from: u64 = 0
+    for i in 0..raw.len {
+        let c = raw[i]
+        if c == 72 { v += xml.real(raw[from..i], 0.0) * 3600.0; from = i + 1 }
+        else if c == 77 { v += xml.real(raw[from..i], 0.0) * 60.0; from = i + 1 }
+        else if c == 83 { v += xml.real(raw[from..i], 0.0); from = i + 1 }
+        else if !(c == 46 || (c >= 48 && c <= 57)) { from = i + 1 }
+    }
+    v / 86400.0
+}
+
+pub fn read(a: zip.Archive) -> book.Book fails { xlsx.Broken } {
+    let data = xlsx.part(a, "content.xml")
+    if data.len() == 0 { fail xlsx.Broken { why: "The spreadsheet content is missing or damaged." } }
+    let x: [u8] = data
+    let b = book.Book {}
+    let st = Styles {}
+    let common = xlsx.part(a, "styles.xml")
+    styles(mut b, common, mut st)
+    styles(mut b, x, mut st)
+    let sh: u64 = 0
+    let r: u64 = 0
+    let c: u64 = 0
+    let col: u64 = 0
+    let row_repeat: u64 = 1
+    let filled = false
+    let buf: Vec<u8> = []
+    let t = xml.next(x, 0)
+    while !t.done {
+        let n = x[t.from..t.to]
+        if n == b"table" && !t.close { b.sheets.push(book.Sheet { name: xml.text(xml.attr(x, t, b"name")) }); sh = b.sheets.len() - 1; r = 0; col = 0 }
+        else if n == b"table-column" && !t.close {
+            let k = std.num.max(xml.int(xml.attr(x, t, b"number-columns-repeated")).to_u64(), 1)
+            if col < 16384 {
+                let gone = xml.attr(x, t, b"visibility") == b"collapse"
+                let w = st.sizes.lookup(xml.text(xml.attr(x, t, b"style-name")))
+                let l = st.looks.lookup(xml.text(xml.attr(x, t, b"default-cell-style-name"))) ?? 0
+                for i in col..std.num.min(col + k, 1024) {
+                    if gone { b.sheets[sh].shape.widths.insert(i.to_u32(), 0) } else if w is .Some(p) { b.sheets[sh].shape.widths.insert(i.to_u32(), p) }
+                    if l > 1 { b.sheets[sh].shape.col_looks.insert(i.to_u32(), l) }
+                }
+            }
+            col += k
+        }
+        else if n == b"table-row" {
+            if t.close {
+                // Repeated rows are written out unless they are the empty tail.
+                if filled && row_repeat > 1 && row_repeat < 100000 {
+                    for k in 1..row_repeat { for i in 0..b.sheets[sh].width() { let v = b.sheets[sh].at(r, i); if v != cell.EMPTY { b.sheets[sh].load(r + k, i, v, b.sheets[sh].look(r, i)) } } }
+                }
+                r += row_repeat
+            } else {
+                row_repeat = std.num.max(xml.int(xml.attr(x, t, b"number-rows-repeated")).to_u64(), 1)
+                c = 0
+                filled = false
+                if st.sizes.lookup(xml.text(xml.attr(x, t, b"style-name"))) is .Some(h) { if row_repeat == 1 && h != 20 { b.sheets[sh].shape.heights.insert(r.to_u32(), h) } }
+                if t.empty { r += row_repeat }
+            }
+        }
+        else if (n == b"table-cell" || n == b"covered-table-cell") && !t.close {
+            let k = std.num.max(xml.int(xml.attr(x, t, b"number-columns-repeated")).to_u64(), 1)
+            let kind = xml.attr(x, t, b"value-type")
+            let look = st.looks.lookup(xml.text(xml.attr(x, t, b"style-name"))) ?? 0
+            let raw = xml.attr(x, t, b"value")
+            let v = cell.EMPTY
+            if kind == b"float" || kind == b"percentage" || kind == b"currency" { v = cell.num(xml.real(raw, 0.0)) }
+            else if kind == b"boolean" { v = cell.truth(xml.attr(x, t, b"boolean-value") == b"true") }
+            else if kind == b"date" { v = cell.num(date(xml.attr(x, t, b"date-value"))) }
+            else if kind == b"time" { v = cell.num(time(xml.attr(x, t, b"time-value"))) }
+            let f = xml.attr(x, t, b"formula")
+            let cs = std.num.max(xml.int(xml.attr(x, t, b"number-columns-spanned")).to_u64(), 1)
+            let rs = std.num.max(xml.int(xml.attr(x, t, b"number-rows-spanned")).to_u64(), 1)
+            if cs * rs > 1 { b.sheets[sh].shape.merges.push(book.Area { r0: r, c0: c, r1: r + rs - 1, c1: c + cs - 1 }) }
+            if !t.empty {
+                buf.clear()
+                let paras: u64 = 0
+                let u = xml.next(x, t.end)
+                let at = t.end
+                let inside = false
+                let note = false
+                while !u.done && !((xml.is(x, u, b"table-cell") || xml.is(x, u, b"covered-table-cell")) && u.close) {
+                    if inside && !note { xml.unescape(x[at..u.start], mut buf) }
+                    if xml.is(x, u, b"annotation") { note = !u.close; if !u.close { b.lose("comments") } }
+                    else if xml.is(x, u, b"p") && !note { if !u.close { if paras > 0 { buf.push(10) }; paras += 1 }; inside = !u.close && !u.empty }
+                    else if xml.is(x, u, b"s") && inside { for _ in 0..std.num.max(xml.int(xml.attr(x, u, b"c")).to_u64(), 1) { buf.push(32) } }
+                    else if xml.is(x, u, b"tab") && inside { buf.push(9) }
+                    else if xml.is(x, u, b"line-break") && inside { buf.push(10) }
+                    else if xml.is(x, u, b"frame") && !u.close { b.lose("charts and pictures") }
+                    at = u.end
+                    u = xml.next(x, u.end)
+                }
+                if kind == b"string" || (kind.len == 0 && buf.len() > 0) {
+                    v = cell.str_at(b.pool.add(buf))
+                    if f.len > 0 && buf[0] == 35 { for i in 0..7u64 { let name: [u8] = cell.ERRORS[i]; if buf[0..buf.len()] == name { v = cell.error(i.to_u8()) } } }
+                }
+                t = u
+            }
+            if f.len > 0 { let id = b.pool.add(formula(xml.text(f))).to_u32(); v = cell.calc(b.load_formula(id, sh, 0, 0, v)) }
+            if v != cell.EMPTY { filled = true }
+            if v != cell.EMPTY || (look > 1 && k < 1000 && row_repeat < 1000) { for i in 0..std.num.min(k, 16384) { b.sheets[sh].load(r, c + i, v, look) } }
+            c += k
+        }
+        t = xml.next(x, t.end)
+    }
+    if b.sheets.len() == 0 { fail xlsx.Broken { why: "The file has no sheets." } }
+    b.settle()
+    b
+}

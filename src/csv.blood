@@ -1,0 +1,300 @@
+/// Delimited text read in place: only an offset for every 64th row is kept in memory, and the
+/// rows on screen are parsed when they are asked for.
+namespace csv
+
+pub const STEP: u64 = 64
+const CHUNK: u64 = 1048576
+
+@derive(Copy)
+pub struct Field { from: u32, to: u32, quoted: bool }
+
+pub struct Block {
+    id: u64 = 0xffffffffffffffff
+    bytes: Vec<u8> = []
+    rows: Vec<u32> = []
+    fields: Vec<Field> = []
+}
+
+pub struct File {
+    fd: i32
+    size: u64
+    sep: u8
+    starts: Vec<u64> = []
+    rows: u64 = 0
+    pub width: u64 = 0
+    at: u64 = 0
+    quoted: bool = false
+    pub crlf: bool = false
+    pub bom: bool = false
+    last: u8 = 10
+    blocks: Vec<Block> = []
+    buf: Vec<u8> = []
+}
+
+/// Guesses the separator from the first line, or from the first lines when that has none.
+pub fn sniff(head: [u8]) -> u8 {
+    let e = std.bytes.find_byte(head, 0, head.len, 10)
+    let first = most_used(head[0..e])
+    if first != 0 { return first }
+    let any = most_used(head)
+    if any != 0 { any } else { 44 }
+}
+
+fn most_used(head: [u8]) -> u8 {
+    let best: u8 = 0
+    let most: u64 = 0
+    for sep in b",\t;|" {
+        let n: u64 = 0
+        let quoted = false
+        for b in head {
+            if b == 34 { quoted = !quoted }
+            if quoted { continue }
+            if b == 10 && n > 0 { break }
+            if b == sep { n += 1 }
+        }
+        if n > most {
+            most = n
+            best = sep
+        }
+    }
+    best
+}
+
+pub fn File.open(fd: i32, size: u64, sep: u8) -> File needs { os.C } {
+    let head: Vec<u8> = []
+    os.read_at(fd, 0, 65536, mut head)
+    let at: u64 = if head.len() >= 3 && head.view_of()[0..3].eq(b"\xef\xbb\xbf") { 3 } else { 0 }
+    let f = File { fd, size, sep: if sep == 0 { sniff(head.view_of()[at..head.len()]) } else { sep }, at }
+    if size > at { f.starts.push(at) }
+    f.bom = at > 0
+    let e = std.bytes.find_byte(head, 0, head.len(), 10)
+    f.crlf = e > 0 && e < head.len() && head[e - 1] == 13
+    for _ in 0..8 { f.blocks.push(Block {}) }
+    f.scan(1)
+    for r in 0..std.num.min(f.rows, STEP) { f.width = std.num.max(f.width, f.count(r)) }
+    f
+}
+
+pub fn File.done(f: File) -> bool { f.at >= f.size }
+
+@inline @overflow(wrap)
+fn prefix_xor(x: u64) -> u64 {
+    let a = x ^ (x << 1)
+    let b = a ^ (a << 2)
+    let c = b ^ (b << 4)
+    let d = c ^ (c << 8)
+    let e = d ^ (d << 16)
+    e ^ (e << 32)
+}
+
+@inline
+fn hits(b: [u8], at: u64, c: u8) -> u64 {
+    let v = std.simd.u8x32.splat(c)
+    let lo = std.simd.boolx32.bitmask(std.simd.u8x32.load(b, at) == v)
+    let hi = std.simd.boolx32.bitmask(std.simd.u8x32.load(b, at + 32) == v)
+    lo.to_u64() | (hi.to_u64() << 32)
+}
+
+fn File.newline(mut f: File, next: u64) {
+    f.rows += 1
+    if f.rows % STEP == 0 && next < f.size { f.starts.push(next) }
+}
+
+/// Indexes about `budget` more bytes.
+pub fn File.scan(mut f: File, budget: u64) needs { os.C } {
+    let left = std.num.min(budget, f.size - f.at)
+    while left > 0 {
+        let buf = std.mem.take(mut f.buf)
+        buf.clear()
+        os.read_at(f.fd, f.at, CHUNK, mut buf)
+        if buf.len() == 0 {
+            f.size = f.at
+            break
+        }
+        f.index(buf)
+        f.at += buf.len()
+        left -= std.num.min(left, buf.len())
+        f.buf = move buf
+    }
+    if f.done() && f.last != 10 {
+        f.last = 10
+        f.rows += 1
+    }
+}
+
+fn File.index(mut f: File, b: [u8]) {
+    let i: u64 = 0
+    let n = b.len
+    let sep = f.sep
+    while i + 64 <= n {
+        let q = hits(b, i, 34)
+        let nl = hits(b, i, 10)
+        if q != 0 || f.quoted {
+            let inside = prefix_xor(q) ^ (if f.quoted { 0xffffffffffffffff } else { 0 })
+            let opens = q & inside
+            let before = if i == 0 { f.last } else { b[i - 1] }
+            let edge = nl | hits(b, i, sep) | q
+            let carry: u64 = if before == 10 || before == sep || before == 34 { 1 } else { 0 }
+            if opens & ~((edge << 1) | carry) != 0 {
+                // A quote in the middle of a plain field is only text.
+                f.slow(b, i, i + 64)
+                i += 64
+                continue
+            }
+            nl = nl & ~inside
+            f.quoted = inside >> 63 != 0
+        }
+        let k = std.u64.popcount(nl)
+        if f.rows % STEP + k < STEP { f.rows += k }
+        else {
+            while nl != 0 {
+                f.newline(f.at + i + std.u64.trailing_zeros(nl) + 1)
+                nl = nl & (nl - 1)
+            }
+        }
+        i += 64
+    }
+    f.slow(b, i, n)
+    f.last = b[n - 1]
+}
+
+fn File.slow(mut f: File, b: [u8], from: u64, to: u64) {
+    let prev = if from == 0 { f.last } else { b[from - 1] }
+    for i in from..to {
+        let c = b[i]
+        if c == 34 {
+            if f.quoted { f.quoted = false }
+            else if prev == 10 || prev == f.sep || prev == 34 { f.quoted = true }
+        } else if c == 10 && !f.quoted {
+            f.newline(f.at + i + 1)
+        }
+        prev = c
+    }
+}
+
+/// Splits whole rows into fields. `bytes` must hold complete rows.
+fn split(mut k: Block, sep: u8) {
+    let b: [u8] = k.bytes
+    let i: u64 = 0
+    while i < b.len {
+        k.rows.push(k.fields.len().to_u32())
+        loop {
+            let from = i
+            let quoted = i < b.len && b[i] == 34
+            if quoted {
+                i += 1
+                while i < b.len {
+                    if b[i] == 34 {
+                        if i + 1 < b.len && b[i + 1] == 34 { i += 1 } else { break }
+                    }
+                    i += 1
+                }
+            }
+            while i < b.len && b[i] != sep && b[i] != 10 { i += 1 }
+            let to = if i > from && (i == b.len || b[i] == 10) && b[i - 1] == 13 { i - 1 } else { i }
+            k.fields.push(Field { from: from.to_u32(), to: to.to_u32(), quoted })
+            let more = i < b.len && b[i] == sep
+            i += 1
+            if !more { break }
+        }
+    }
+    k.rows.push(k.fields.len().to_u32())
+}
+
+/// Loads the block that holds `row` and returns its slot.
+fn File.load(mut f: File, row: u64) -> u64 needs { os.C } {
+    let id = row / STEP
+    let slot = id % f.blocks.len()
+    if f.blocks[slot].id != id {
+        let from = f.starts[id]
+        let to = if id + 1 < f.starts.len() { f.starts[id + 1] } else { f.size }
+        let k = std.mem.replace(mut f.blocks[slot], Block {})
+        k.id = id
+        k.bytes.clear()
+        k.rows.clear()
+        k.fields.clear()
+        os.read_at(f.fd, from, std.num.min(to - from, 1u64 << 30), mut k.bytes)
+        split(mut k, f.sep)
+        // A last block that is still being indexed may have grown past what was read.
+        if id + 1 == f.starts.len() && !f.done() { k.id = 0xffffffffffffffff }
+        f.blocks[slot] = move k
+    }
+    slot
+}
+
+pub fn File.count(mut f: File, row: u64) -> u64 needs { os.C } {
+    let k: view Block = f.blocks[f.load(row)]
+    let i = row % STEP
+    if i + 1 < k.rows.len() { (k.rows[i + 1] - k.rows[i]).to_u64() } else { 0 }
+}
+
+/// The raw bytes of a field, quotes included; empty when the row is shorter.
+pub fn File.raw(mut f: File, row: u64, col: u64) -> [u8] needs { os.C } {
+    if row >= f.rows { return b"" }
+    let k: view Block = f.blocks[f.load(row)]
+    let i = row % STEP
+    if i + 1 >= k.rows.len() || col >= (k.rows[i + 1] - k.rows[i]).to_u64() { return b"" }
+    let x = k.fields[k.rows[i].to_u64() + col]
+    k.bytes.view_of()[x.from.to_u64()..x.to.to_u64()]
+}
+
+/// The text of a raw field: quotes removed, bytes decoded.
+pub fn unquote(raw: [u8]) -> str {
+    if raw.len == 0 || raw[0] != 34 { return std.text.from_utf8_slice(raw) catch { _ => std.text.from_windows_1252(raw) } }
+    let out: Vec<u8> = Vec.with_capacity<u8>(raw.len)
+    let i: u64 = 1
+    let open = true
+    while i < raw.len {
+        if raw[i] == 34 && open {
+            if i + 1 < raw.len && raw[i + 1] == 34 { i += 1 } else { open = false; i += 1; continue }
+        }
+        out.push(raw[i])
+        i += 1
+    }
+    std.text.from_utf8_slice(out) catch { _ => std.text.from_windows_1252(out) }
+}
+
+/// Appends one field, quoted when it has to be.
+pub fn push_field(mut out: Vec<u8>, s: str, sep: u8) {
+    let b: [u8] = s
+    let plain = true
+    for c in b { if c == sep || c == 34 || c == 10 || c == 13 { plain = false; break } }
+    if plain { out.push_bytes(b); return }
+    out.push(34)
+    for c in b {
+        if c == 34 { out.push(34) }
+        out.push(c)
+    }
+    out.push(34)
+}
+
+test "quotes, stray quotes and separators" {
+    let k = Block { bytes: b"a,\"b,\"\"1\"\"\n2\",5\" pipe\r\nx,,\n".to_vec() }
+    split(mut k, 44)
+    assert k.rows == [0, 3, 6]
+    let b: [u8] = k.bytes
+    let got: Vec<str> = []
+    for f in k.fields { got.push(unquote(b[f.from.to_u64()..f.to.to_u64()])) }
+    assert got == ["a", "b,\"1\"\n2", "5\" pipe", "x", "", ""]
+}
+
+fn rows_of(text: [u8]) -> u64 {
+    let f = File { fd: -1, size: text.len, sep: 44, starts: [0] }
+    f.index(text)
+    f.rows
+}
+
+test "the fast row index agrees with the byte by byte one" (seed: u64) {
+    let pieces: [str; 8] = ["ab", ",", "\n", ",\"x\ny\"", ",\"\"\"q\"\"\"", "5\" pipe", "0123456789012345678901234567890", ",\"\""]
+    let rng = seed
+    for _ in 0..200u64 {
+        let text: Vec<u8> = []
+        for _ in 0..60u64 {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            text.push_str(pieces[(rng >> 33) % 8])
+        }
+        let g = File { fd: -1, size: text.len(), sep: 44, starts: [0] }
+        g.slow(text, 0, text.len())
+        assert rows_of(text) == g.rows
+    }
+}

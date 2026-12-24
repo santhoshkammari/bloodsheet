@@ -1,0 +1,350 @@
+/// Parquet tables: flat columns of any primitive type.
+namespace parquet
+
+/// One thrift value; lists and structs point at their parts in the tree.
+enum T { Int(i64), Real(f64), Bytes(u64, u64), List(Vec<u32>), Struct(Vec<(u16, u32)>) }
+
+struct Tree { nodes: Vec<T> = [], at: u64 = 0, bad: bool = false }
+
+fn Tree.byte(mut t: Tree, d: [u8]) -> u64 { if t.at < d.len { t.at += 1; d[t.at - 1].to_u64() } else { t.bad = true; 0 } }
+
+fn Tree.varint(mut t: Tree, d: [u8]) -> u64 {
+    let n: u64 = 0
+    for i in 0..10u64 { let b = t.byte(d); n |= (b & 127) << (i * 7); if b & 128 == 0 { break } }
+    n
+}
+fn unzig(n: u64) -> i64 { (n >> 1).to_i64() ^ -((n & 1).to_i64()) }
+
+fn Tree.read(mut t: Tree, d: [u8], kind: u64, depth: u64) -> u32 {
+    if depth > 24 || t.bad { t.bad = true; return 0 }
+    let v: T = match kind {
+        1 => .Int(1)
+        2 => .Int(0)
+        3 => .Int(t.byte(d).to_i64())
+        4 => .Int(unzig(t.varint(d)))
+        5 => .Int(unzig(t.varint(d)))
+        6 => .Int(unzig(t.varint(d)))
+        7 => { let at = t.at; t.at += 8; .Real(if t.at <= d.len { std.f64.from_bits(std.bytes.load_u64_le(d, at)) } else { 0.0 }) }
+        8 => { let n = t.varint(d); let at = t.at; if n > d.len - std.num.min(at, d.len) { t.bad = true; return 0 }; t.at += n; .Bytes(at, at + n) }
+        9 => t.list(d, depth)
+        10 => t.list(d, depth)
+        12 => {
+            let f: Vec<(u16, u32)> = []
+            let id: i64 = 0
+            while !t.bad {
+                let h = t.byte(d)
+                if h == 0 { break }
+                id = if h >> 4 != 0 { id + (h >> 4).to_i64() } else { unzig(t.varint(d)) }
+                f.push(((id & 0xffff).to_u16(), t.read(d, h & 15, depth + 1)))
+            }
+            .Struct(f)
+        }
+        _ => { t.bad = true; .Int(0) }
+    }
+    t.nodes.push(v)
+    (t.nodes.len() - 1).to_u32()
+}
+
+fn Tree.list(mut t: Tree, d: [u8], depth: u64) -> T {
+    let h = t.byte(d)
+    let n = if h >> 4 == 15 { t.varint(d) } else { h >> 4 }
+    let v: Vec<u32> = []
+    for _ in 0..n {
+        if t.bad { break }
+        // Booleans in lists take a byte each.
+        if h & 15 <= 2 { t.nodes.push(.Int((t.byte(d) & 1).to_i64())); v.push((t.nodes.len() - 1).to_u32()) } else { v.push(t.read(d, h & 15, depth + 1)) }
+    }
+    .List(v)
+}
+
+const NO: u32 = 0xffffffff
+
+fn Tree.field(t: Tree, i: u32, id: u16) -> u32 {
+    if i == NO { return NO }
+    match t.nodes[i.to_u64()] { .Struct(f) => { for x in f { if x.0 == id { return x.1 } }; NO }, _ => NO }
+}
+fn Tree.int(t: Tree, i: u32, id: u16, other: i64) -> i64 {
+    let k = t.field(i, id)
+    if k == NO { return other }
+    match t.nodes[k.to_u64()] { .Int(x) => x, _ => other }
+}
+fn Tree.items(t: Tree, i: u32) -> Vec<u32> { if i == NO { return [] }; match t.nodes[i.to_u64()] { .List(v) => v.clone(), _ => [] } }
+fn Tree.bytes(t: Tree, d: [u8], i: u32) -> Vec<u8> { if i == NO { return [] }; match t.nodes[i.to_u64()] { .Bytes(a, z) => d[a..z].to_vec(), _ => [] } }
+
+fn unpack(codec: i64, src: [u8], size: u64) -> Vec<u8> fails { xlsx.Broken } {
+    let bad = xlsx.Broken { why: "A compressed page of the Parquet file is damaged." }
+    match codec {
+        0 => src.to_vec()
+        1 => snappy.decompress(src, size) catch { _ => { fail bad } }
+        2 => std.compress.gzip.decompress(src, size) catch { _ => { fail bad } }
+        6 => std.compress.zstd.decompress(src, size) catch { _ => { fail bad } }
+        7 => lz4.decompress_block(src, size) catch { _ => { fail bad } }
+        _ => { fail xlsx.Broken { why: "This Parquet file uses a compression that is not supported (brotli or old lz4)." } }
+    }
+}
+
+/// Mixed run-length and bit-packed numbers.
+fn hybrid(d: [u8], from: u64, to: u64, width: u64, count: u64, mut out: Vec<u32>) {
+    let at = from
+    let goal = out.len() + count
+    if width == 0 { while out.len() < goal { out.push(0) }; return }
+    let mask = (1u64 << width) - 1
+    while out.len() < goal && at < to {
+        let h: u64 = 0
+        for i in 0..5u64 { if at >= to { break }; let b = d[at].to_u64(); at += 1; h |= (b & 127) << (i * 7); if b & 128 == 0 { break } }
+        if h & 1 == 0 {
+            let v: u64 = 0
+            for i in 0..(width + 7) / 8 { if at < to { v |= d[at].to_u64() << (i * 8); at += 1 } }
+            for _ in 0..std.num.min(h >> 1, goal - out.len()) { out.push((v & mask).to_u32()) }
+        } else {
+            let bits: u64 = 0
+            let have: u64 = 0
+            let end = std.num.min(at + (h >> 1) * width, to)
+            for _ in 0..std.num.min((h >> 1) * 8, goal - out.len()) {
+                while have < width { if at < end { bits |= d[at].to_u64() << have; at += 1 }; have += 8 }
+                out.push((bits & mask).to_u32())
+                bits = bits >> width
+                have -= width
+            }
+            at = end
+        }
+    }
+    while out.len() < goal { out.push(0) }
+}
+
+@overflow(wrap)
+fn sum(a: i64, b: i64, c: u64) -> i64 { a + b + (if c >> 63 != 0 { -((c ^ 0xffffffffffffffff).to_i64()) - 1 } else { c.to_i64() }) }
+
+/// Integers stored as differences in blocks.
+fn deltas(d: [u8], mut at: u64, mut out: Vec<i64>) {
+    let t = Tree { at }
+    let block = t.varint(d)
+    let minis = std.num.max(t.varint(d), 1)
+    let total = t.varint(d)
+    let v = unzig(t.varint(d))
+    let goal = out.len() + total
+    let per = block / minis
+    if total > 0 { out.push(v) }
+    while out.len() < goal && !t.bad && per > 0 {
+        let least = unzig(t.varint(d))
+        let widths = t.at
+        t.at += minis
+        for m in 0..minis {
+            if out.len() >= goal || widths + m >= d.len { break }
+            let w = d[widths + m].to_u64()
+            let start = t.at
+            for i in 0..per {
+                if out.len() >= goal { break }
+                let x: u64 = 0
+                for k in 0..w { let bit = i * w + k; let p = start + bit / 8; if p < d.len && (d[p] >> (bit % 8).to_u8()) & 1 != 0 { x |= 1u64 << k } }
+                v = sum(v, least, x)
+                out.push(v)
+            }
+            t.at = start + per * w / 8
+        }
+    }
+    while out.len() < goal { out.push(0) }
+    at = t.at
+}
+
+struct Col { name: str, kind: i64, len: u64, optional: bool, conv: i64, scale: i64, unit: i64, text: bool, date: bool, unsigned: bool }
+
+fn scaled(n: f64, c: Col) -> f64 {
+    if c.date { return n + 25569.0 }
+    if c.unit > 0 { return n / c.unit.to_f64() / 86400.0 + 25569.0 }
+    if c.scale > 0 { return n / std.f64.pow(10.0, c.scale.to_f64()) }
+    n
+}
+
+fn whole(mut b: book.Book, n: i64, c: Col) -> u64 {
+    // Past 15 digits a double would change the number.
+    if !c.date && c.unit == 0 && c.scale == 0 && (n > 999999999999999 || n < -999999999999999) { return cell.str_at(b.pool.add("$n")) }
+    cell.num(scaled(n.to_f64(), c))
+}
+
+/// Plain values, as cells.
+fn plain(mut b: book.Book, d: [u8], from: u64, count: u64, c: Col, mut out: Vec<u64>) {
+    let at = from
+    for i in 0..count {
+        let v = cell.EMPTY
+        match c.kind {
+            0 => { if from + i / 8 < d.len { v = cell.truth((d[from + i / 8] >> (i % 8).to_u8()) & 1 != 0) } }
+            1 => { if at + 4 <= d.len { let x = std.bytes.load_u32_le(d, at); v = whole(mut b, if c.unsigned { x.to_i64() } else { xls.i32_(x).to_i64() }, c) }; at += 4 }
+            2 => { if at + 8 <= d.len { let x = std.bytes.load_u64_le(d, at); v = if c.unsigned && x >> 63 != 0 { cell.str_at(b.pool.add("$x")) } else { whole(mut b, std.bytes.load_i64_le(d, at), c) } }; at += 8 }
+            3 => { if at + 12 <= d.len { v = cell.num((std.bytes.load_u32_le(d, at + 8).to_f64() - 2415019.0) + std.bytes.load_u64_le(d, at).to_f64() / 86400000000000.0) }; at += 12 }
+            4 => { if at + 4 <= d.len { v = cell.num(short(std.bytes.load_u32_le(d, at))) }; at += 4 }
+            5 => { if at + 8 <= d.len { v = cell.num(std.f64.from_bits(std.bytes.load_u64_le(d, at))) }; at += 8 }
+            6 => { if at + 4 <= d.len { let n = std.bytes.load_u32_le(d, at).to_u64(); at += 4; let e = std.num.min(at + n, d.len); v = blob(mut b, d[at..e], c); at = e } }
+            _ => { let e = std.num.min(at + c.len, d.len); if at < e { v = blob(mut b, d[at..e], c) }; at = e }
+        }
+        out.push(v)
+    }
+}
+
+/// A 32 bit float as the decimal it was written from.
+fn short(bits: u32) -> f64 {
+    let x = std.f32.from_bits(bits)
+    if !x.is_finite() { return x.to_f64() }
+    std.num.parse_f64("$x") catch { _ => x.to_f64() }
+}
+
+fn utf8(s: [u8]) -> bool { let _ = std.text.from_utf8_slice(s) catch { _ => { return false } }; true }
+
+fn blob(mut b: book.Book, s: [u8], c: Col) -> u64 {
+    if c.conv == 5 && s.len <= 16 && s.len > 0 {
+        let n: f64 = if s[0] & 128 != 0 { -1.0 } else { 0.0 }
+        for x in s { n = n * 256.0f64 + x.to_f64() }
+        return cell.num(scaled(n, c))
+    }
+    if c.text || utf8(s) { return cell.str_at(b.pool.add(s)) }
+    let hex: Vec<u8> = []
+    for x in s { for h in [x >> 4, x & 15] { hex.push(if h < 10 { 48 + h } else { 87 + h }) } }
+    cell.str_at(b.pool.add(hex))
+}
+
+/// All values of one column chunk, blanks included.
+fn chunk(mut b: book.Book, d: [u8], c: Col, codec: i64, rows: u64, mut out: Vec<u64>) fails { xlsx.Broken } {
+    let dict: Vec<u64> = []
+    let at: u64 = 0
+    let goal = out.len() + rows
+    while out.len() < goal && at < d.len {
+        let t = Tree { at }
+        let h = t.read(d, 12, 0)
+        if t.bad { fail xlsx.Broken { why: "A page header of the Parquet file is damaged." } }
+        let kind = t.int(h, 1, 0)
+        let size = std.num.clamp(t.int(h, 2, 0), 0, 1i64 << 31).to_u64()
+        let packed = std.num.clamp(t.int(h, 3, 0), 0, 1i64 << 31).to_u64()
+        let end = std.num.min(t.at + packed, d.len)
+        let src = d[std.num.min(t.at, end)..end]
+        at = end
+        if kind == 2 {
+            let page = unpack(codec, src, size)?
+            plain(mut b, page, 0, t.int(t.field(h, 7), 1, 0).to_u64(), c, mut dict)
+            continue
+        }
+        if kind != 0 && kind != 3 { continue }
+        let info = t.field(h, if kind == 0 { 5 } else { 8 })
+        let n = std.num.min(t.int(info, 1, 0).to_u64(), goal - out.len())
+        let enc = t.int(info, if kind == 0 { 2 } else { 4 }, 0)
+        let page: Vec<u8> = []
+        let p: u64 = 0
+        let levels: Vec<u32> = []
+        if kind == 0 {
+            page = unpack(codec, src, size)?
+            if c.optional && page.len() >= 4 { let k = std.bytes.load_u32_le(page, 0).to_u64(); hybrid(page, 4, std.num.min(4 + k, page.len()), 1, n, mut levels); p = 4 + k }
+        } else {
+            let k = std.num.min((t.int(info, 5, 0) + t.int(info, 6, 0)).to_u64(), src.len)
+            if c.optional { hybrid(src, 0, k, 1, n, mut levels) }
+            page = if t.int(info, 7, 1) == 1 { unpack(codec, src[k..src.len], size - std.num.min(k, size))? } else { src[k..src.len].to_vec() }
+        }
+        let present: u64 = 0
+        for l in levels { present += l.to_u64() }
+        if !c.optional { present = n }
+        p = std.num.min(p, page.len())
+        let vals: Vec<u64> = []
+        if enc == 0 { plain(mut b, page, p, present, c, mut vals) }
+        else if enc == 2 || enc == 8 {
+            let ids: Vec<u32> = []
+            if p < page.len() { hybrid(page, p + 1, page.len(), std.num.min(page[p].to_u64(), 32), present, mut ids) }
+            for i in ids { vals.push(if i.to_u64() < dict.len() { dict[i.to_u64()] } else { cell.EMPTY }) }
+        }
+        else if enc == 3 { let bits: Vec<u32> = []; hybrid(page, std.num.min(p + 4, page.len()), page.len(), 1, present, mut bits); for x in bits { vals.push(cell.truth(x == 1)) } }
+        else if enc == 5 { let ns: Vec<i64> = []; deltas(page, mut p, mut ns); for x in ns { vals.push(whole(mut b, x, c)) } }
+        else if enc == 6 || enc == 7 {
+            let cut: Vec<i64> = []
+            if enc == 7 { deltas(page, mut p, mut cut) }
+            let lens: Vec<i64> = []
+            deltas(page, mut p, mut lens)
+            let last: Vec<u8> = []
+            for i in 0..lens.len() {
+                let e = std.num.min(p + std.num.max(lens[i], 0).to_u64(), page.len())
+                last.truncate(if i < cut.len() { std.num.min(std.num.max(cut[i], 0).to_u64(), last.len()) } else { 0 })
+                last.push_bytes(page[std.num.min(p, e)..e])
+                p = e
+                vals.push(blob(mut b, last, c))
+            }
+        }
+        else if enc == 9 {
+            let w = if c.kind == 1 || c.kind == 4 { 4u64 } else if c.kind == 7 { c.len } else { 8 }
+            let flat: Vec<u8> = Vec.filled(present * w, 0)
+            for i in 0..present { for k in 0..w { let q = p + k * present + i; if q < page.len() { flat[i * w + k] = page[q] } } }
+            plain(mut b, flat, 0, present, c, mut vals)
+        }
+        else { fail xlsx.Broken { why: "This Parquet file uses an encoding that is not supported ($enc)." } }
+        if !c.optional { out.append_copy(vals) }
+        else { let k: u64 = 0; for l in levels { if l == 1 && k < vals.len() { out.push(vals[k]); k += 1 } else { out.push(cell.EMPTY) } } }
+    }
+    while out.len() < goal { out.push(cell.EMPTY) }
+}
+
+pub fn read(fd: i32, size: u64) -> book.Book needs { os.C } fails { xlsx.Broken } {
+    let bad = xlsx.Broken { why: "The end of the Parquet file is damaged." }
+    if size < 12 { fail bad }
+    let tail: Vec<u8> = []
+    os.read_at(fd, size - 8, 8, mut tail)
+    let n = std.bytes.load_u32_le(tail, 0).to_u64()
+    if tail[4..8] != b"PAR1" || n + 12 > size { fail bad }
+    let foot: Vec<u8> = []
+    os.read_at(fd, size - 8 - n, n, mut foot)
+    let t = Tree {}
+    let root = t.read(foot, 12, 0)
+    if t.bad { fail bad }
+    let b = book.fresh()
+    let schema = t.items(t.field(root, 2))
+    let cols: Vec<Option<Col>> = []
+    let i: u64 = 1
+    let top: u64 = 1
+    // Nested columns are left out: only leaves directly under the root are read.
+    while i < schema.len() {
+        let e = schema[i]
+        let kids = t.int(e, 5, 0)
+        if kids > 0 {
+            b.lose("nested columns")
+            let left = kids
+            i += 1
+            while left > 0 && i < schema.len() { let k = t.int(schema[i], 5, 0); if k == 0 { cols.push(.None) }; left += k - 1; i += 1 }
+            continue
+        }
+        if t.int(e, 3, 0) == 2 { b.lose("nested columns"); cols.push(.None); i += 1; continue }
+        let conv = t.int(e, 6, -1)
+        let lt = t.field(e, 10)
+        let ts = t.field(lt, 8)
+        let tu = t.field(ts, 2)
+        let whole_ = t.field(lt, 10)
+        let unit: i64 = if conv == 9 || t.field(tu, 1) != NO { 1000 } else if conv == 10 || t.field(tu, 2) != NO { 1000000 } else if t.field(tu, 3) != NO { 1000000000 } else { 0 }
+        let dec = conv == 5 || t.field(lt, 5) != NO
+        cols.push(.Some(Col {
+            name: std.text.from_utf8_lossy(t.bytes(foot, t.field(e, 4))), kind: t.int(e, 1, 0), len: t.int(e, 2, 0).to_u64(), optional: t.int(e, 3, 0) == 1
+            conv: if dec { 5 } else { conv }, scale: if dec { t.int(e, 7, 0) } else { 0 }, unit, text: conv == 0 || conv == 4 || conv == 19 || t.field(lt, 1) != NO
+            date: conv == 6 || t.field(lt, 6) != NO, unsigned: (conv >= 11 && conv <= 14) || (whole_ != NO && t.int(whole_, 2, 1) == 0)
+        }))
+        i += 1
+    }
+    let groups = t.items(t.field(root, 4))
+    let at: u64 = 0
+    for k in 0..cols.len() {
+        if cols[k] is .Some(c) {
+            let out: Vec<u64> = Vec.with_capacity<u64>(std.num.min(t.int(root, 3, 0).to_u64() + 1, 1u64 << 27))
+            out.push(cell.str_at(b.pool.add(c.name)))
+            for g in groups {
+                let chunks = t.items(t.field(g, 1))
+                if k >= chunks.len() { fail bad }
+                let m = t.field(chunks[k], 3)
+                let from = t.int(m, 9, 0)
+                let di = t.int(m, 11, 0)
+                if di > 0 && di < from { from = di }
+                let len = t.int(m, 7, 0)
+                if from < 0 || len < 0 || (from + len).to_u64() > size { fail bad }
+                let raw: Vec<u8> = []
+                os.read_at(fd, from.to_u64(), len.to_u64(), mut raw)
+                chunk(mut b, raw, c, t.int(m, 4, 0), t.int(g, 3, 0).to_u64(), mut out)?
+            }
+            let rows = out.len()
+            b.sheets[0].take_col(at, move out)
+            b.sheets[0].shape.rows = std.num.max(b.sheets[0].shape.rows, rows)
+            if c.date || c.unit > 0 || c.kind == 3 { let f = b.fmt_id(if c.date { "yyyy-mm-dd" } else { "yyyy-mm-dd hh:mm:ss" }); let l = b.look_id(book.Look { fmt: f }); b.sheets[0].shape.col_looks.insert(at.to_u32(), l); b.sheets[0].shape.widths.insert(at.to_u32(), if c.date { 80 } else { 130 }) }
+            at += 1
+        }
+    }
+    b
+}

@@ -1,0 +1,177 @@
+/// Opening and saving: picks the reader by what the file holds.
+namespace files
+
+pub const OPENS: [str; 13] = ["xlsx", "xlsm", "xltx", "xlsb", "xls", "ods", "csv", "tsv", "tab", "txt", "json", "jsonl", "parquet"]
+
+pub fn ext(path: str) -> str {
+    let i = path.len
+    while i > 0 && path.byte(i - 1) != 46 && path.byte(i - 1) != 47 { i -= 1 }
+    if i == 0 || path.byte(i - 1) == 47 { "" } else { std.text.lower(path[i..path.len]) }
+}
+
+pub fn leaf(path: str) -> str {
+    let i = path.len
+    while i > 0 && path.byte(i - 1) != 47 { i -= 1 }
+    path[i..path.len].clone()
+}
+
+fn whole(fd: i32, size: u64) -> Vec<u8> needs { os.C } {
+    let d: Vec<u8> = []
+    os.read_at(fd, 0, size, mut d)
+    let _ = os.C.close(fd)
+    d
+}
+
+/// UTF-16 text is turned to UTF-8 and read into cells.
+fn utf16(d: [u8]) -> Vec<u8> {
+    let le = d[0] == 0xff
+    let out: Vec<u8> = Vec.with_capacity<u8>(d.len / 2)
+    let high: u32 = 0
+    for i in 1..d.len / 2 {
+        let c = (if le { std.bytes.load_u16_le(d, i * 2) } else { std.bytes.load_u16_be(d, i * 2) }).to_u32()
+        if c >= 0xd800 && c < 0xdc00 { high = c }
+        else if c >= 0xdc00 && c < 0xe000 { if high != 0 { xml.push_char(mut out, 0x10000 + ((high - 0xd800) << 10) + (c - 0xdc00)) }; high = 0 }
+        else { xml.push_char(mut out, c) }
+    }
+    out
+}
+
+pub fn open(path: str) -> book.Book needs { os.C, std.sys.Fs } fails { xlsx.Broken } {
+    let st = std.sys.Fs.stat(path) catch { _ => { fail xlsx.Broken { why: "Cannot find ${leaf(path)}." } } }
+    if st.kind is .Dir { fail xlsx.Broken { why: "${leaf(path)} is a folder." } }
+    let size = st.len
+    let fd = os.open_read(path)
+    if fd < 0 { fail xlsx.Broken { why: "Cannot read ${leaf(path)}." } }
+    let head: Vec<u8> = []
+    os.read_at(fd, 0, 8, mut head)
+    let kind = ext(path)
+    let h: [u8] = head
+    if h.len >= 4 && h[0..4] == b"PK\x03\x04" {
+        let a = zip.Archive.from_bytes_with(whole(fd, size), xlsx.big()) catch { _ => { fail xlsx.Broken { why: "${leaf(path)} is damaged or cut short." } } }
+        if a.find("xl/workbook.xml") is .Some(_) { return xlsx.read(a)? }
+        if a.find("xl/workbook.bin") is .Some(_) { return xlsb.read(a)? }
+        if a.find("content.xml") is .Some(_) { return ods.read(a)? }
+        fail xlsx.Broken { why: "${leaf(path)} is not a spreadsheet." }
+    }
+    if h.len == 8 && h[0] == 0xd0 && h[1] == 0xcf && h[2] == 0x11 && h[3] == 0xe0 {
+        let d = whole(fd, size)
+        let s = ole.stream(d, ["Workbook", "Book"])
+        if s.len() == 0 { fail xlsx.Broken { why: "${leaf(path)} is not a spreadsheet, or it is protected with a password." } }
+        return xls.read(s)?
+    }
+    if h.len >= 4 && h[0..4] == b"PAR1" {
+        let b = parquet.read(fd, size)?
+        let _ = os.C.close(fd)
+        return b
+    }
+    if h.len >= 2 && h[0] == 9 && (h[1] == 8 || h[1] == 0 || h[1] == 2 || h[1] == 4) { return xls.read(whole(fd, size))? }
+    if kind == "json" || kind == "jsonl" || kind == "ndjson" { return json.read(whole(fd, size))? }
+    let b = book.fresh()
+    if h.len >= 2 && ((h[0] == 0xff && h[1] == 0xfe) || (h[0] == 0xfe && h[1] == 0xff)) {
+        let text = utf16(whole(fd, size))
+        let sep = csv.sniff(text)
+        let r: u64 = 0
+        let c: u64 = 0
+        let from: u64 = 0
+        let quoted = false
+        for i in 0..text.len() + 1 {
+            let x = if i < text.len() { text[i] } else { 10 }
+            if x == 34 { quoted = !quoted }
+            if i < text.len() && (quoted || (x != sep && x != 10)) { continue }
+            let e = if x == 10 && i > from && text[i - 1] == 13 { i - 1 } else { i }
+            let v = book.field(text[from..e])
+            let raw = b.pack(v)
+            b.sheets[0].load(r, c, raw, 0)
+            c += 1
+            from = i + 1
+            if x == 10 { r += 1; c = 0; if from >= text.len() { break } }
+        }
+        return b
+    }
+    b.sheets[0].file.push(csv.File.open(fd, size, if kind == "tsv" || kind == "tab" { 9 } else { 0 }))
+    b.sheets[0].name = sheet_name(leaf(path))
+    b
+}
+
+/// A file name as a sheet name: no extension, at most 31 characters, no reserved ones.
+fn sheet_name(s: str) -> str {
+    let e = s.len
+    let k = ext(s)
+    if k.len > 0 && k.len + 1 < e { e -= k.len + 1 }
+    let out: Vec<u8> = []
+    let n: u64 = 0
+    let b: [u8] = s
+    for i in 0..e {
+        if b[i] & 0xc0 != 0x80 { n += 1; if n > 31 { break } }
+        out.push(if b[i] == 47 || b[i] == 92 || b[i] == 42 || b[i] == 63 || b[i] == 58 || b[i] == 91 || b[i] == 93 { 95 } else { b[i] })
+    }
+    if out.len() == 0 { "Sheet1" } else { std.text.from_utf8_lossy(out) }
+}
+
+
+/// One sheet as text. Cells of a delimited file that were not touched keep their bytes.
+fn write_text(mut b: book.Book, sh: u64, sep: u8, fd: i32) -> bool needs { os.C } {
+    b.sheets[sh].finish_reading()
+    let same = b.sheets[sh].file.len() > 0 && b.sheets[sh].file[0].sep == sep
+    let rows = b.sheets[sh].rows()
+    let cols = b.sheets[sh].width()
+    let out: Vec<u8> = Vec.with_capacity<u8>(1 << 20)
+    let crlf = same && b.sheets[sh].file[0].crlf
+    if same && b.sheets[sh].file[0].bom { out.push_bytes(b"\xef\xbb\xbf") }
+    for r in 0..rows {
+        let end = cols
+        if same {
+            // Short rows stay short.
+            let pr = b.sheets[sh].row(r)
+            let n = b.sheets[sh].file[0].count(pr)
+            while end > 0 {
+                let v = b.sheets[sh].at(r, end - 1)
+                if v != cell.EMPTY && (v != book.FILE_ || b.sheets[sh].col(end - 1) < n) { break }
+                end -= 1
+            }
+        }
+        for c in 0..end {
+            if c > 0 { out.push(sep) }
+            let v = b.sheets[sh].at(r, c)
+            if v == cell.EMPTY { continue }
+            let fmt = b.looks[b.sheets[sh].look(r, c).to_u64()].fmt
+            if v == book.FILE_ && same && fmt == 0 {
+                let pr = b.sheets[sh].row(r)
+                let pc = b.sheets[sh].col(c)
+                out.push_bytes(b.sheets[sh].file[0].raw(pr, pc))
+                continue
+            }
+            let val = b.value(sh, r, c)
+            if val is .Num(x) { if fmt == 0 { out.push_str(numfmt.exact(x)); continue } }
+            csv.push_field(mut out, b.render(move val, fmt).text, sep)
+        }
+        if crlf { out.push(13) }
+        out.push(10)
+        if out.len() > 1000000 { if !os.write_all(fd, out) { return false }; out.clear() }
+    }
+    os.write_all(fd, out)
+}
+
+/// Saves by extension. The new file replaces the old one only once it is complete.
+pub fn save(mut b: book.Book, path0: str) needs { os.C, std.sys.Fs } fails { xlsx.Broken } {
+    let kind = ext(path0)
+    let sep: u8 = if kind == "csv" { 44 } else if kind == "tsv" || kind == "tab" || kind == "txt" { 9 } else { 0 }
+    if sep == 0 && kind != "xlsx" { fail xlsx.Broken { why: "Save as .xlsx, .csv or .tsv; .$kind files can only be opened." } }
+    let own = b.sheets[b.active].file
+    if own.len() > 0 && (kind == "txt" || (kind == "csv" && own[0].sep != 9)) { sep = own[0].sep }
+    let path = std.sys.Fs.resolve(path0) catch { _ => path0.clone() }
+    let mode: u32 = try { std.sys.Fs.stat(path)?.mode.to_u32() & 0x1ff } catch { _ => 0x1a4 }
+    let part = "$path.part"
+    let body: Vec<u8> = []
+    if sep == 0 { body = xlsx.write(mut b)? }
+    let fd = os.create(part, if mode == 0 { 0x1a4 } else { mode })
+    if fd < 0 { fail xlsx.Broken { why: "Cannot write in this folder." } }
+    let ok = if sep == 0 { os.write_all(fd, body) } else { let sh = b.active; write_text(mut b, sh, sep, fd) }
+    let synced = os.C.fsync(fd) == 0
+    let _ = os.C.close(fd)
+    if !ok || !synced {
+        std.sys.Fs.remove(part) catch { _ => () }
+        fail xlsx.Broken { why: "The disk is full or not writable. The old file is unchanged." }
+    }
+    std.sys.Fs.rename(part, path) catch { _ => { fail xlsx.Broken { why: "Cannot replace ${leaf(path)}." } } }
+}

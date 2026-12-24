@@ -1,0 +1,60 @@
+/// The container of old Office files: a small FAT file system in one file.
+namespace ole
+
+@inline fn u32_(d: [u8], at: u64) -> u64 { if at + 4 <= d.len { std.bytes.load_u32_le(d, at).to_u64() } else { 0xfffffffe } }
+@inline fn u16_(d: [u8], at: u64) -> u64 { if at + 2 <= d.len { std.bytes.load_u16_le(d, at).to_u64() } else { 0 } }
+
+fn chain(d: [u8], fat: Vec<u32>, first: u64, size: u64, base: u64, limit: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let s = first
+    while s < fat.len() && out.len() < limit {
+        let at = base + s * size
+        if at >= d.len { break }
+        out.push_bytes(d[at..std.num.min(at + size, d.len)])
+        s = fat[s].to_u64()
+    }
+    out.truncate(std.num.min(limit, out.len()))
+    out
+}
+
+/// The stream with one of the names, empty when there is none.
+pub fn stream(d: [u8], names: [str]) -> Vec<u8> {
+    if d.len < 1536 { return [] }
+    let size = 1u64 << std.num.min(u16_(d, 30), 16)
+    let small = 1u64 << std.num.min(u16_(d, 32), 16)
+    let cut = u32_(d, 56)
+    let table: Vec<u32> = []
+    for i in 0..109u64 { let s = u32_(d, 76 + i * 4); if s < 0xfffffffa { table.push(s.to_u32()) } }
+    let more = u32_(d, 68)
+    let guard = d.len / size + 1
+    while more < 0xfffffffa && guard > 0 {
+        guard -= 1
+        let at = size + more * size
+        for i in 0..size / 4 - 1 { let s = u32_(d, at + i * 4); if s < 0xfffffffa { table.push(s.to_u32()) } }
+        more = u32_(d, at + size - 4)
+    }
+    let fat: Vec<u32> = []
+    for s in table { let at = size + s.to_u64() * size; for i in 0..size / 4 { fat.push(u32_(d, at + i * 4).to_u32()) } }
+    let dir = chain(d, fat, u32_(d, 48), size, size, d.len)
+    let root_first: u64 = 0
+    let root_len: u64 = 0
+    for i in 0..dir.len() / 128 {
+        let at = i * 128
+        let n = u16_(dir, at + 64)
+        if dir[at + 66] == 5 { root_first = u32_(dir, at + 116); root_len = u32_(dir, at + 120) }
+        let name: Vec<u8> = []
+        for k in 0..std.num.min(n, 64) / 2 { let c = dir[at + k * 2]; if c != 0 { name.push(c) } }
+        let s = std.text.from_utf8_lossy(name)
+        if dir[at + 66] == 2 { for want in names { if s == want {
+            let first = u32_(dir, at + 116)
+            let len = u32_(dir, at + 120)
+            if len >= cut { return chain(d, fat, first, size, size, len) }
+            let mini = chain(d, fat, root_first, size, size, root_len)
+            let mf: Vec<u32> = []
+            let raw = chain(d, fat, u32_(d, 60), size, size, d.len)
+            for k in 0..raw.len() / 4 { mf.push(u32_(raw, k * 4).to_u32()) }
+            return chain(mini, mf, first, small, 0, len)
+        } } }
+    }
+    []
+}

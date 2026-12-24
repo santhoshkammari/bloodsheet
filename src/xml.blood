@@ -1,0 +1,135 @@
+/// A forward XML scanner, enough for office files.
+namespace xml
+
+@derive(Copy)
+pub struct Tag { from: u64 = 0, to: u64 = 0, start: u64 = 0, end: u64 = 0, close: bool = false, empty: bool = false, done: bool = false }
+
+/// The next tag at or after `at`. Names have their prefix cut off.
+@inline
+pub fn next(b: [u8], at: u64) -> Tag {
+    let i = at
+    loop {
+        if i >= b.len { return Tag { start: b.len, end: b.len, done: true } }
+        i = std.bytes.find_byte(b, i, b.len, 60)
+        if i + 1 >= b.len { return Tag { start: b.len, end: b.len, done: true } }
+        let c = b[i + 1]
+        if c == 63 || c == 33 {
+            if i + 4 <= b.len && b[i + 2] == 45 && b[i + 3] == 45 { i = std.bytes.find(b, i, b.len, b"-->") } else { i = std.bytes.find_byte(b, i, b.len, 62) }
+            continue
+        }
+        let close = c == 47
+        let from = i + (if close { 2 } else { 1 })
+        let k = from
+        let name = from
+        while k < b.len && b[k] != 62 && b[k] != 32 && b[k] != 47 && b[k] != 10 && b[k] != 13 && b[k] != 9 { if b[k] == 58 { name = k + 1 }; k += 1 }
+        let to = k
+        while k < b.len && b[k] != 62 {
+            // A > inside a quoted value does not end the tag.
+            if b[k] == 34 || b[k] == 39 { k = std.bytes.find_byte(b, std.num.min(k + 1, b.len), b.len, b[k]) }
+            k += 1
+        }
+        let e = std.num.min(k + 1, b.len)
+        return Tag { from: name, to, start: i, end: e, close, empty: k < b.len && b[k - 1] == 47 }
+    }
+}
+
+@inline
+pub fn is(b: [u8], t: Tag, name: [u8]) -> bool { t.to - t.from == name.len && b[t.from..t.to] == name }
+
+/// Raw bytes of an attribute, empty when absent. The prefix of the name does not matter.
+pub fn attr(b: [u8], t: Tag, name: [u8]) -> [u8] {
+    let i = t.to
+    while i < t.end {
+        while i < t.end && (b[i] == 32 || b[i] == 10 || b[i] == 13 || b[i] == 9) { i += 1 }
+        let from = i
+        while i < t.end && b[i] != 61 && b[i] != 62 { if b[i] == 58 { from = i + 1 }; i += 1 }
+        if i + 1 >= t.end || b[i] == 62 { return b"" }
+        let to = i
+        i += 1
+        while i < t.end && b[i] != 34 && b[i] != 39 { i += 1 }
+        if i >= t.end { return b"" }
+        let v = i + 1
+        i = std.bytes.find_byte(b, v, t.end, b[i])
+        if to - from == name.len && b[from..to] == name { return b[v..i] }
+        i += 1
+    }
+    b""
+}
+
+/// Text with entities replaced.
+pub fn unescape(raw: [u8], mut out: Vec<u8>) {
+    let i: u64 = 0
+    while i < raw.len {
+        let e = std.bytes.find_byte(raw, i, raw.len, 38)
+        // Line ends in XML text are one character.
+        let cr = std.bytes.find_byte(raw, i, e, 13)
+        if cr < e { for k in i..e { if raw[k] != 13 { out.push(raw[k]) } else if k + 1 >= raw.len || raw[k + 1] != 10 { out.push(10) } } } else { out.push_bytes(raw[i..e]) }
+        if e >= raw.len { return }
+        let z = std.bytes.find_byte(raw, e, raw.len, 59)
+        let name = raw[e + 1..std.num.max(z, e + 1)]
+        i = z + 1
+        if name == b"amp" { out.push(38) }
+        else if name == b"lt" { out.push(60) }
+        else if name == b"gt" { out.push(62) }
+        else if name == b"quot" { out.push(34) }
+        else if name == b"apos" { out.push(39) }
+        else if name.len > 1 && name[0] == 35 {
+            let n: u32 = 0
+            let hex = name[1] == 120
+            let first: u64 = if hex { 2 } else { 1 }
+            for c in name[first..name.len] {
+                let d: u32 = if c >= 97 { c.to_u32() - 87 } else if c >= 65 { c.to_u32() - 55 } else if c >= 48 { c.to_u32() - 48 } else { 0 }
+                n = std.num.min(n * (if hex { 16 } else { 10 }) + std.num.min(d, 15), 0x110000)
+            }
+            push_char(mut out, n)
+        }
+        else { out.push(38); i = e + 1 }
+    }
+}
+
+pub fn push_char(mut out: Vec<u8>, n: u32) {
+    if n < 0x80 { out.push(n.to_u8()) }
+    else if n < 0x800 { out.push((0xc0 | (n >> 6)).to_u8()); out.push((0x80 | (n & 63)).to_u8()) }
+    else if n < 0x10000 { out.push((0xe0 | (n >> 12)).to_u8()); out.push((0x80 | ((n >> 6) & 63)).to_u8()); out.push((0x80 | (n & 63)).to_u8()) }
+    else if n < 0x110000 { out.push((0xf0 | (n >> 18)).to_u8()); out.push((0x80 | ((n >> 12) & 63)).to_u8()); out.push((0x80 | ((n >> 6) & 63)).to_u8()); out.push((0x80 | (n & 63)).to_u8()) }
+}
+
+pub fn text(raw: [u8]) -> str {
+    let out: Vec<u8> = []
+    unescape(raw, mut out)
+    std.text.from_utf8_lossy(out)
+}
+
+/// Escapes for text and attributes; characters XML cannot hold are dropped.
+pub fn push(mut out: Vec<u8>, s: [u8]) {
+    for c in s {
+        if c == 38 { out.push_bytes(b"&amp;") }
+        else if c == 60 { out.push_bytes(b"&lt;") }
+        else if c == 62 { out.push_bytes(b"&gt;") }
+        else if c == 34 { out.push_bytes(b"&quot;") }
+        else if c >= 32 || c == 10 || c == 9 { out.push(c) }
+        else if c == 13 { out.push_bytes(b"&#13;") }
+    }
+}
+
+pub fn int(raw: [u8]) -> i64 {
+    let n: i64 = 0
+    let neg = raw.len > 0 && raw[0] == 45
+    for i in (if neg { 1u64 } else { 0u64 })..raw.len {
+        if raw[i] < 48 || raw[i] > 57 || n > 1000000000000 { break }
+        n = n * 10 + (raw[i] - 48).to_i64()
+    }
+    if neg { -n } else { n }
+}
+
+pub fn real(raw: [u8], other: f64) -> f64 { if raw.len == 0 { other } else { std.num.parse_f64_bytes(raw) catch { _ => other } } }
+
+test "tags, attributes and entities" {
+    let b = b"<?xml v?><!-- <x> --><x:a k=\"1>2\" r:id='q'/><b>t &amp; &#x41;</b>"
+    let t = next(b, 0)
+    assert is(b, t, b"a") && t.empty && attr(b, t, b"k") == b"1>2" && attr(b, t, b"id") == b"q" && attr(b, t, b"z").len == 0
+    let u = next(b, t.end)
+    let w = next(b, u.end)
+    assert is(b, w, b"b") && w.close && text(b[u.end..w.start]) == "t & A"
+    assert next(b, w.end).done
+}

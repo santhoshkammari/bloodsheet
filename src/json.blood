@@ -1,0 +1,100 @@
+/// JSON and JSON Lines as a table: one row per object, one column per key.
+namespace json
+
+fn value(mut b: book.Book, c: std.json.Cursor) -> u64 {
+    let kind = c.kind() catch { _ => { return cell.EMPTY } }
+    match kind {
+        .Null => cell.EMPTY
+        .Bool => cell.truth(c.as_bool() catch { _ => false })
+        .Number => {
+            // Numbers a double cannot hold, such as long ids, stay text.
+            let raw = c.raw() catch { _ => { return cell.EMPTY } }
+            if book.plain_number(raw) is .Some(x) { cell.num(x) } else { cell.str_at(b.pool.add(raw)) }
+        }
+        .Str => cell.str_at(b.pool.add(c.as_str() catch { _ => "" }))
+        _ => cell.str_at(b.pool.add(c.raw() catch { _ => { return cell.EMPTY } }))
+    }
+}
+
+struct Table { keys: Map<str, u64> = Map.new(), row: u64 = 0, header: bool = false }
+
+fn put_row(mut b: book.Book, mut t: Table, c: std.json.Cursor) fails { std.json.Bad } {
+    let it = c
+    match c.kind()? {
+        .Object => {
+            if !t.header { t.header = true; t.row = std.num.max(t.row, 1) }
+            loop {
+                let f = it.next_field()? ?? { break }
+                let key = f.key_str()?
+                let col = t.keys.lookup(key) ?? {
+                    let n = t.keys.len()
+                    b.sheets[0].load(0, n, cell.str_at(b.pool.add(key)), 0)
+                    t.keys.insert(key, n)
+                    n
+                }
+                b.sheets[0].load(t.row, col, value(mut b, f.value), 0)
+            }
+        }
+        .Array => { let col: u64 = 0; loop { let e = it.next_elem()? ?? { break }; b.sheets[0].load(t.row, col, value(mut b, e), 0); col += 1 } }
+        _ => b.sheets[0].load(t.row, 0, value(mut b, c), 0)
+    }
+    t.row += 1
+}
+
+/// True when every value of an object is itself an object or array, as in {"rows": [...]}.
+fn only_list(c: std.json.Cursor) -> Option<u64> fails { std.json.Bad } {
+    let it = c
+    let found: Option<u64> = .None
+    let i: u64 = 0
+    loop {
+        let f = it.next_field()? ?? { break }
+        if f.value.kind()? is .Array { if found is .Some(_) { return .None }; found = .Some(i) }
+        i += 1
+    }
+    found
+}
+
+pub fn read(data: [u8]) -> book.Book fails { xlsx.Broken } {
+    let b = book.fresh()
+    let t = Table {}
+    let from: u64 = if data.len > 3 && data[0] == 0xef { 3 } else { 0 }
+    let all = std.json.Cursor.new(data[from..data.len])
+    let one = all
+    try {
+        let docs: u64 = 0
+        while docs < 2 && one.next_doc()? is .Some(_) { docs += 1 }
+        if docs < 2 {
+            if all.next_doc()? is .Some(d) {
+                match d.kind()? {
+                    .Array => { let it = d; loop { let e = it.next_elem()? ?? { break }; put_row(mut b, mut t, e)? } }
+                    .Object => {
+                        if only_list(d)? is .Some(k) {
+                            let fields = d
+                            for _ in 0..k { let _ = fields.next_field()? }
+                            let it = (fields.next_field()? ?? { return b }).value
+                            loop { let e = it.next_elem()? ?? { break }; put_row(mut b, mut t, e)? }
+                        } else {
+                            let it = d
+                            loop {
+                                let f = it.next_field()? ?? { break }
+                                b.sheets[0].load(t.row, 0, cell.str_at(b.pool.add(f.key_str()?)), 0)
+                                b.sheets[0].load(t.row, 1, value(mut b, f.value), 0)
+                                t.row += 1
+                            }
+                        }
+                    }
+                    _ => put_row(mut b, mut t, d)?
+                }
+            }
+        } else { loop { let d = all.next_doc()? ?? { break }; put_row(mut b, mut t, d)? } }
+    } catch { std.json.Bad { at, .. } => { fail xlsx.Broken { why: "The JSON is not valid near byte $at." } } }
+    b
+}
+
+test "objects, lines and wrapped lists" {
+    for s in ["[{\"a\":1,\"b\":\"x\"},{\"b\":null,\"c\":true}]", "{\"a\":1,\"b\":\"x\"}\n{\"c\":true}\n", "{\"n\":2,\"rows\":[{\"a\":1,\"b\":\"x\"},{\"c\":true}]}"] {
+        let b = read(s) catch { _ => book.fresh() }
+        assert b.sheets[0].rows() == 3 && b.sheets[0].width() == 3
+        assert b.sheets[0].at(1, 0) == cell.num(1.0) && b.sheets[0].at(2, 2) == cell.truth(true)
+    }
+}

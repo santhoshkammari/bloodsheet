@@ -1,0 +1,50 @@
+/// The modes without a window: converting, listing cells and timing.
+namespace modes
+
+/// One line per filled cell: sheet, row, column, kind, value, shown text, formula.
+fn cells(mut b: book.Book) needs { os.C, std.sys.Stdio } {
+    let out: Vec<u8> = []
+    for sh in 0..b.sheets.len() {
+        b.sheets[sh].finish_reading()
+        for r in 0..b.sheets[sh].rows() { for c in 0..b.sheets[sh].width() {
+            let v = b.sheets[sh].at(r, c)
+            if v == cell.EMPTY { continue }
+            let val = b.value(sh, r, c)
+            let what = match val { .Empty => "e", .Num(_) => "n", .Str(_) => "s", .Bool(_) => "b", .Err(_) => "x" }
+            let exact = match val { .Num(x) => numfmt.exact(x), .Str(s) => s.clone(), _ => "" }
+            let f = if cell.kind(v) == cell.CALC { b.source(sh, r, c) } else { "" }
+            let shown = b.show(sh, r, c).text
+            let i: u64 = 0
+            for s in ["$sh", "$r", "$c", what, exact, shown, f] {
+                if i > 0 { out.push(9) }
+                let raw: [u8] = s; for x in raw { if x == 9 { out.push_str("\\t") } else if x == 10 { out.push_str("\\n") } else if x == 13 { out.push_str("\\r") } else if x == 92 { out.push_str("\\\\") } else { out.push(x) } }
+                i += 1
+            }
+            out.push(10)
+        } }
+    }
+    let _ = os.write_all(1, out)
+}
+
+/// Runs a mode; none when the arguments ask for the window.
+pub fn run(args: Vec<str>) -> Option<u8> needs { os.C, std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 1 { return .None }
+    let a = args[0].clone()
+    try {
+        if a == "--convert" && args.len() == 3 {
+            let b = files.open(args[1])?
+            files.save(mut b, args[2])?
+            for l in b.lost { std.sys.Stdio.eprintln("not kept: $l") }
+            return .Some(0)
+        }
+        if a == "--cells" && args.len() == 2 { let b = files.open(args[1])?; cells(mut b); return .Some(0) }
+        if a == "--version" { say("bloodsheet 0.1.0"); return .Some(0) }
+        if a == "--help" || a.starts_with("--") {
+            say("bloodsheet [FILE]              open the window\nbloodsheet --convert IN OUT    convert to .xlsx, .csv or .tsv\nbloodsheet --cells FILE        list the filled cells")
+            return .Some(if a == "--help" { 0 } else { 2 })
+        }
+    } catch { xlsx.Broken { why } => { std.sys.Stdio.eprintln(why); return .Some(1) } }
+    .None
+}
+
+fn say(s: str) needs { os.C } { let _ = os.write_all(1, "$s\n") }
