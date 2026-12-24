@@ -433,6 +433,7 @@ fn Window.take(mut x: Window, p: [u8]) {
         let seq = u16_le(p, 2)
         if seq == x.keys_seq {
             x.per_code = p[1].to_u64()
+            x.keys.clear()
             for i in 0..u32_le(p, 4).to_u64() { x.keys.push(u32_le(p, 32 + i * 4)) }
             x.keys_seq = 0
         } else if x.incr || u32_le(p, 8) != 0 {
@@ -480,9 +481,7 @@ fn Window.take(mut x: Window, p: [u8]) {
     } else if kind == 33 {
         if u32_le(p, 12) == x.atoms[1] { x.events.push_back(.Close) }
     } else if kind == 34 {
-        // The keyboard layout changed.
-        x.keys.clear()
-        x.per_code = 0
+        // The keyboard layout changed. The old one serves until the new one is here.
         x.req(101, 0, 8)
         x.keys_seq = x.seq
         x.out.push_bytes([x.min_code, x.max_code - x.min_code + 1, 0, 0])

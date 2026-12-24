@@ -1,0 +1,193 @@
+/// Drawing in window units: every coordinate is multiplied by the screen scale once, here.
+namespace ui
+
+pub const INK: u32 = 0x242424
+pub const DIM: u32 = 0x707070
+pub const GREEN: u32 = 0x107c41
+pub const LINE: u32 = 0xd1d1d1
+pub const BACK: u32 = 0xf3f2f1
+/// An icon in its own colors.
+const PLAIN: u32 = 0xffffffff
+pub const HOVER: u32 = 0xe8e8e8
+
+/// A clickable place, in pixels.
+pub struct Hit { x: i64, y: i64, w: i64, h: i64, act: Act, tip: bool = true }
+
+/// A text field on screen, for the pointer.
+@derive(Copy)
+pub struct Box { x: i64, y: i64, w: i64, h: i64, id: u64, off: f64, st: font.Style, first: u64, top: i64 }
+
+pub struct Pen {
+    c: gfx.Canvas
+    fs: font.Fonts = font.Fonts {}
+    k: f64 = 1.0
+    hits: Vec<Hit> = []
+    boxes: Vec<Box> = []
+    mx: i64 = -1
+    my: i64 = -1
+    baked: Map<u32, (u64, u64)> = Map.new()
+    layers: Vec<Layer> = []
+    /// Families loaded so far: folded name and first of four faces.
+    family: Vec<(str, u64)> = []
+}
+
+@inline pub fn Pen.px(p: Pen, v: i64) -> i64 { (v.to_f64() * p.k).round().to_i64() }
+
+pub fn Pen.w(p: Pen) -> i64 { (p.c.w.to_f64() / p.k).to_i64() }
+pub fn Pen.h(p: Pen) -> i64 { (p.c.h.to_f64() / p.k).to_i64() }
+
+pub fn Pen.rect(mut p: Pen, x: i64, y: i64, w: i64, h: i64, color: u32) {
+    let a = p.px(x)
+    let b = p.px(y)
+    p.c.rect(a, b, p.px(x + w) - a, p.px(y + h) - b, color)
+}
+pub fn Pen.round(mut p: Pen, x: i64, y: i64, w: i64, h: i64, r: i64, color: u32) {
+    let a = p.px(x)
+    let b = p.px(y)
+    p.c.round(a, b, p.px(x + w) - a, p.px(y + h) - b, p.px(r), color)
+}
+pub fn Pen.panel(mut p: Pen, x: i64, y: i64, w: i64, h: i64, r: i64, fill: u32, line: u32) {
+    let a = p.px(x)
+    let b = p.px(y)
+    p.c.panel(a, b, p.px(x + w) - a, p.px(y + h) - b, p.px(r), fill, line)
+}
+/// A floating box with a soft shadow.
+pub fn Pen.float(mut p: Pen, x: i64, y: i64, w: i64, h: i64) {
+    for i in 1..5i64 { let a = p.px(x) - i; let b = p.px(y) - i + 2; p.c.tint(a, b, p.px(w) + 2 * i, p.px(h) + 2 * i, 0, 7) }
+    p.panel(x, y, w, h, 4, 0xffffff, 0xc8c8c8)
+}
+
+pub fn Pen.style(p: Pen, face: u64, size: f64) -> font.Style { font.style(face, size * p.k) }
+
+/// Text with its baseline at `y`; returns where it ends.
+pub fn Pen.text(mut p: Pen, x: i64, y: i64, s: str, size: f64, face: u64, color: u32) -> i64 {
+    let st = p.style(face, size)
+    let e = p.fs.draw(mut p.c, st, x.to_f64() * p.k, p.px(y), s, color)
+    (e / p.k).ceil().to_i64()
+}
+pub fn Pen.wide(mut p: Pen, s: str, size: f64, face: u64) -> i64 {
+    let st = p.style(face, size)
+    (p.fs.width(st, s) / p.k).ceil().to_i64()
+}
+pub fn Pen.centered(mut p: Pen, x: i64, y: i64, w: i64, s: str, size: f64, face: u64, color: u32) {
+    let n = p.wide(s, size, face)
+    let _ = p.text(x + (w - n) / 2, y, s, size, face, color)
+}
+/// Text cut with an ellipsis when it does not fit.
+pub fn Pen.fit(mut p: Pen, x: i64, y: i64, w: i64, s: str, size: f64, face: u64, color: u32) {
+    if p.wide(s, size, face) <= w { let _ = p.text(x, y, s, size, face, color); return }
+    let st = p.style(face, size)
+    let room = (w - 8).to_f64() * p.k
+    let n: u64 = 0
+    let used: f64 = 0.0
+    while n < s.len {
+        let e = after(s, n)
+        let a = p.fs.width(st, s[n..e])
+        if used + a > room { break }
+        used += a
+        n = e
+    }
+    let _ = p.text(x, y, "${s[0..n]}…", size, face, color)
+}
+
+/// An icon with its top left corner at x, y.
+pub fn Pen.icon(mut p: Pen, id: u16, x: i64, y: i64, size: i64, faded: bool) { p.icon_in(id, x, y, size, if faded { 0xb8b8b8 } else { PLAIN }) }
+
+pub fn Pen.icon_in(mut p: Pen, id: u16, x: i64, y: i64, size: i64, color: u32) {
+    let key = id.to_u32() << 16 | size.to_u32()
+    if !p.baked.contains(key) {
+        let v = bake(mut p.fs, id, size.to_f64() * p.k)
+        p.baked.insert(key, (p.layers.len(), p.layers.len() + v.len()))
+        p.layers.append_copy(v)
+    }
+    let span = p.baked.lookup(key) ?? (0, 0)
+    let a = p.px(x)
+    let b = p.px(y)
+    for i in span.0..span.1 {
+        let l = p.layers[i]
+        let g = l.g
+        p.c.mask(p.fs.ink.view_of()[g.at..g.at + (g.w * g.h).to_u64()], a + g.left, b + g.top, g.w, g.h, if color == PLAIN { l.color } else { color })
+    }
+}
+
+/// Makes a place clickable and says whether the pointer is over it.
+pub fn Pen.hit(mut p: Pen, x: i64, y: i64, w: i64, h: i64, act: Act) -> bool {
+    let a = p.px(x)
+    let b = p.px(y)
+    let t = Hit { x: a, y: b, w: p.px(x + w) - a, h: p.px(y + h) - b, act }
+    let over = t.has(p.mx, p.my)
+    p.hits.push(t)
+    over
+}
+
+pub fn Hit.has(t: Hit, x: i64, y: i64) -> bool { x >= t.x && y >= t.y && x < t.x + t.w && y < t.y + t.h }
+
+/// A flat button with an icon; `on` keeps it pressed.
+pub fn Pen.tool(mut p: Pen, id: u16, x: i64, y: i64, w: i64, act: Act, on: bool) {
+    let over = p.hit(x, y, w, 22, act)
+    if on { p.round(x, y, w, 22, 4, 0xd5ebdf) } else if over { p.round(x, y, w, 22, 4, HOVER) }
+    p.icon(id, x + (w - 14) / 2, y + 4, 14, false)
+}
+
+/// The small arrow beside a button.
+pub fn Pen.arrow(mut p: Pen, x: i64, y: i64, act: Act) {
+    if p.hit(x, y, 11, 22, act) { p.round(x, y, 11, 22, 4, HOVER) }
+    p.icon(I_CHEVRON, x + 1, y + 7, 9, false)
+}
+
+/// A text field: scrolls to keep the caret in view and shows the selection.
+pub fn Pen.field(mut p: Pen, l: Line, x: i64, y: i64, w: i64, h: i64, size: f64, id: u64, focused: bool) {
+    let a = p.px(x)
+    let b = p.px(y)
+    p.write(l, a, b, p.px(x + w) - a, p.px(y + h) - b, p.style(0, size), id, focused, INK)
+}
+
+pub fn Pen.line_px(p: Pen, st: font.Style) -> i64 { (st.q.to_f64() * 0.3125).ceil().to_i64() }
+
+/// The same in pixels and in any style, with one line per line break.
+pub fn Pen.write(mut p: Pen, l: Line, x: i64, y: i64, w: i64, h: i64, st: font.Style, id: u64, focused: bool, color: u32) {
+    let pad = p.px(4)
+    let lh = p.line_px(st)
+    let rows: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let row: u64 = 0
+    for i in 0..l.s.len + 1 { if i == l.s.len || l.s.byte(i) == 10 { rows.push((from, i)); if l.at >= from && l.at <= i { row = rows.len() - 1 }; from = i + 1 } }
+    let caret = p.fs.width(st, l.s[rows[row].0..l.at])
+    let room = (w - 2 * pad - 1).to_f64()
+    let off = if focused && caret > room { caret - room } else { 0.0 }
+    let fits = std.num.max(h / lh, 1).to_u64()
+    let first: u64 = if focused && row >= fits { row + 1 - fits } else { 0 }
+    let top = if fits == 1 || rows.len() == 1 { y + (std.num.min(h, lh + lh / 2) - lh) / 2 } else { y + 1 }
+    p.boxes.push(Box { x, y, w, h, id, off: off - pad.to_f64(), st, first, top })
+    p.c.clip(x + pad - 1, y, w - 2 * pad + 2, h)
+    let left = (x + pad).to_f64() - off
+    for i in first..std.num.min(rows.len(), first + fits) {
+        let r = rows[i]
+        let ty = top + (i - first).to_i64() * lh
+        if focused && l.at != l.mark && l.lo() <= r.1 && l.hi() >= r.0 {
+            let a = p.fs.width(st, l.s[r.0..std.num.max(l.lo(), r.0)])
+            let b = p.fs.width(st, l.s[r.0..std.num.min(l.hi(), r.1)])
+            p.c.rect((left + a).to_i64(), ty, (b - a).to_i64() + 1, lh, 0xb4d6c1)
+        }
+        let _ = p.fs.draw(mut p.c, st, left, ty + lh * 3 / 4, l.s[r.0..r.1], color)
+        if focused && i == row { p.c.rect((left + caret).to_i64(), ty, p.px(1), lh, INK) }
+    }
+    p.c.unclip()
+}
+
+/// The place in a field's text nearest to a pointer position.
+pub fn Pen.spot(mut p: Pen, b: Box, s: str, x: i64, y: i64) -> u64 {
+    let skip = b.first + (std.num.max(y - b.top, 0) / p.line_px(b.st)).to_u64()
+    let n: u64 = 0
+    while skip > 0 { let e = std.bytes.find_byte(s, n, s.len, 10); if e >= s.len { break }; n = e + 1; skip -= 1 }
+    let want = (x - b.x).to_f64() + b.off
+    let used: f64 = 0.0
+    while n < s.len && s.byte(n) != 10 {
+        let e = after(s, n)
+        let a = p.fs.width(b.st, s[n..e])
+        if used + a / 2.0 > want { break }
+        used += a
+        n = e
+    }
+    n
+}

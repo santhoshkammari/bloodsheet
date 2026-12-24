@@ -1,0 +1,602 @@
+/// Doing what a button, a menu line or a shortcut asks for.
+namespace ui
+
+/// Leaves the small text fields; a sheet name being typed is kept.
+pub fn App.leave(mut a: App) {
+    let f = a.focus
+    a.focus = if a.editing { EDIT } else { GRID }
+    if f == NAME { a.lines[NAME].set("${calc.col_name(a.c)}${a.r + 1}") }
+    if f == QUERY { a.lines[QUERY].set(""); if a.pop.kind == .Search { a.shut() } }
+    if f == TAB {
+        let sh = a.b.active
+        let name = std.text.trim(a.lines[TAB].s).clone()
+        if name == a.b.sheets[sh].name { return }
+        let bad = a.b.name_problem(name, sh)
+        if bad.len > 0 { a.say(bad); return }
+        a.b.sheets[sh].name = name
+        a.b.dirty = true
+    }
+}
+
+fn is_menu(c: Cmd) -> bool {
+    match c {
+        .FileMenu | .PasteMenu | .FontMenu | .SizeMenu | .BorderMenu | .FillMenu | .ColorMenu | .AlignMenu | .FmtMenu | .InsertMenu | .DeleteMenu | .FormatMenu => true
+        .SumMenu | .ClearMenu | .SortMenu | .FindMenu | .FreezeMenu | .FuncMenu | .SheetList | .SheetMenu | .CellMenu | .Rows | .Cols => true
+        _ => false
+    }
+}
+
+/// The selection without the endless empty part below or right of the cells in use.
+fn App.work(a: App) -> book.Area {
+    let z = a.sel
+    let s: view book.Sheet = a.b.sheets[a.b.active]
+    if z.r0 > 0 && z.r1 >= a.last_row() { z.r1 = std.num.max(z.r0, s.rows().saturating_sub(1)) }
+    if z.c0 > 0 && z.c1 >= book.MAX_COL { z.c1 = std.num.max(z.c0, s.width().saturating_sub(1)) }
+    z
+}
+fn App.all_rows(a: App) -> bool { a.sel.r0 == 0 && a.sel.r1 >= a.last_row() }
+fn App.all_cols(a: App) -> bool { a.sel.c0 == 0 && a.sel.c1 >= book.MAX_COL }
+
+/// Changes how the selection looks.
+fn App.restyle(mut a: App, act: Act, on: bool) needs { os.C, std.sys.Fs } {
+    let z = a.work()
+    let sh = a.b.active
+    if !(a.all_rows() || a.all_cols()) && a.too_many(z) { return }
+    if a.all_rows() { z.r1 = std.num.max(z.r1, book.MAX_ROW) }
+    a.b.begin(sh, z)
+    a.b.restyle(sh, z, act, on)
+    if act.c == .SetSize || (act.c == .Wrap && on) { a.fit_rows(z, false) }
+    a.done()
+}
+
+pub fn App.run(mut a: App, act: Act) needs { os.C, std.sys.Fs } {
+    let c = act.c
+    let sh = a.b.active
+    if c == .None || c == .Stay || c == .Field { return }
+    if a.dlg != .None && a.box_run(act) { return }
+    // What works in the middle of an edit.
+    match c {
+        .Cancel => { if a.pop.kind != .None { a.shut() } else if a.editing { a.cancel_edit() } else { a.leave() }; return }
+        .Commit => { let _ = a.commit(false); return }
+        .Suggest => { a.take_suggestion(act.n); return }
+        .Func => { a.shut(); a.leave(); a.type_func(COMMON[act.n].0); return }
+        .Ribbon => { a.tab = [Cmd.Home, .Insert, .Formulas, .Data, .View][act.n]; return }
+        .BarTall => { a.bar_tall = !a.bar_tall; return }
+        .ZoomIn => { a.zoom_to(a.zoom / 10 * 10 + 10); return }
+        .ZoomOut => { a.zoom_to((a.zoom + 9) / 10 * 10 - 10); return }
+        .ZoomSet => { a.zoom_to(act.n.to_i64()); return }
+        .Prev | .Next => if act.n == 1 {
+            let i = a.tab_first
+            loop {
+                if c == .Next { if i + 1 >= a.b.sheets.len() { return }; i += 1 } else { if i == 0 { return }; i -= 1 }
+                if !a.b.sheets[i].hidden { a.tab_first = i; return }
+            }
+        }
+        .ToSheet => if a.can_point() { a.shut(); a.pointing = false; if act.n != sh { a.b.active = act.n; a.top = 0; a.left = 0; a.layout() }; return }
+        .FilterItem => { a.values[act.n].1 = !a.values[act.n].1; return }
+        .FilterAll => { let all = true; for v in a.values { if !v.1 { all = false } }; for i in 0..a.values.len() { a.values[i].1 = !all }; return }
+        .Case => { a.match_case = !a.match_case; return }
+        .Whole => { a.whole = !a.whole; return }
+        .Expand => { a.dlg_swap = !a.dlg_swap; return }
+        .Cut | .Copy | .Paste => if a.editing && a.focus == EDIT { a.line_clip(c); return }
+        _ => {}
+    }
+    let query = a.lines[QUERY].s.clone()
+    if a.editing && c != .FuncMenu { if !a.commit(false) { return } }
+    if a.focus != FIND && a.focus != SWAP { a.leave() }
+    if is_menu(c) {
+        let same = a.pop.kind == c
+        a.shut()
+        if !same { a.open_pop(c, a.under_x, a.under_y) }
+        return
+    }
+    if c != .FilterOk && c != .FilterSort && c != .FilterClear { a.shut() }
+    match c {
+        .New | .Quit | .Open => if a.guard(c) { a.go_on(c) }
+        .Save => a.save()
+        .SaveAs => a.ask_name()
+        .Undo | .Redo => {
+            let back = if c == .Undo { a.b.undo_step() } else { a.b.redo_step() }
+            if back is .Some(x) {
+                a.b.dirty = true
+                a.clip = .None
+                a.totals = .None
+                a.show_sheet(x.0)
+                a.select(x.1.r0, x.1.c0, x.1.r1, x.1.c1)
+                a.reveal(x.1.r0, x.1.c0)
+            } else { a.say(if c == .Undo { "Nothing to undo." } else { "Nothing to redo." }) }
+        }
+        .Cut | .Copy => a.copy_cells(c == .Cut)
+        .Paste | .PasteValues | .PasteLooks => {
+            if a.owns && a.clip is .Some(_) {
+                let k = std.mem.take(mut a.clip) ?? { return }
+                let kept = if k.cut { Option<Clip>.None } else { Option<Clip>.Some(Clip { sheet: k.sheet, a: k.a, cut: false }) }
+                a.clip = move kept
+                a.paste_own(k, c)
+            } else if c == .PasteLooks { a.say("Copy cells here first; other apps only give their text.") }
+            else { a.ask_paste = true }
+        }
+        .Painter => { a.brush_at = if a.brush_at is .Some(_) { .None } else { .Some(Clip { sheet: sh, a: a.b.sheets[sh].used(a.work()), cut: false }) }; if a.brush_at is .Some(_) { a.say("Select the cells to format. Esc stops.") } }
+        .Bold | .Italic | .Under | .Strike | .Wrap => {
+            let flag = match c { .Bold => book.BOLD, .Italic => book.ITALIC, .Under => book.UNDER, .Strike => book.STRIKE, _ => book.WRAP }
+            a.restyle(Act { c }, a.look().flags & flag == 0)
+        }
+        .Left => a.restyle(Act { c }, a.look().halign != 1)
+        .Center => a.restyle(Act { c }, a.look().halign != 2)
+        .Right => a.restyle(Act { c }, a.look().halign != 3)
+        .Top | .Middle | .Bottom | .Indent | .Outdent | .MoreDec | .LessDec => a.restyle(Act { c }, true)
+        .SetFont => { let i = a.b.font_id(FACES[act.n]); a.restyle(Act { c, n: i.to_u64() }, true) }
+        .SetSize => a.restyle(act, true)
+        .Bigger | .Smaller => {
+            let now = a.look().size.to_u64()
+            let to = now
+            if c == .Bigger { for s in SIZES { if s * 4 > now { to = s * 4; break } } } else { for s in SIZES { if s * 4 < now { to = s * 4 } } }
+            a.restyle(Act { c: .SetSize, n: to }, true)
+        }
+        .SetFill => { if act.n != book.NONE.to_u64() { a.last_fill = act.n.to_u32() }; a.restyle(act, true) }
+        .SetColor => { if act.n != book.NONE.to_u64() { a.last_color = act.n.to_u32() }; a.restyle(act, true) }
+        .SetBorder => { a.last_border = act.n; a.restyle(act, true) }
+        .SetFmt => a.number_format(FORMATS[act.n].1)
+        .Currency => a.number_format("$$#,##0.00")
+        .Percent => a.number_format("0%")
+        .Comma => a.number_format("#,##0.00")
+        .Merge => a.merge()
+        .InsertRows | .DeleteRows => a.shift(true, c == .InsertRows)
+        .InsertCols | .DeleteCols => a.shift(false, c == .InsertCols)
+        .InsertSheet => { a.b.add_sheet(sh + 1); a.moved_sheets(sh + 1) }
+        .CopySheet => { a.b.copy_sheet(sh); a.moved_sheets(sh + 1) }
+        .SheetLeft => if sh > 0 { a.b.move_sheet(sh, sh - 1); a.moved_sheets(sh - 1) }
+        .SheetRight => if sh + 1 < a.b.sheets.len() { a.b.move_sheet(sh, sh + 1); a.moved_sheets(sh + 1) }
+        .RenameSheet => { let n = a.b.sheets[sh].name.clone(); a.lines[TAB].set(n); a.lines[TAB].all(); a.focus = TAB }
+        .DeleteSheet | .HideSheet => {
+            let left: u64 = 0
+            for s in a.b.sheets { if !s.hidden { left += 1 } }
+            if left < 2 { a.say("A workbook needs one visible sheet."); return }
+            if c == .HideSheet { a.b.sheets[sh].hidden = true; a.b.dirty = true; a.b.undo.clear(); a.b.redo.clear(); a.next_sheet(sh); return }
+            if a.b.sheets[sh].rows() == 0 { a.drop_sheet(); return }
+            a.note = "The cells of \"${a.b.sheets[sh].name}\" will be gone. This cannot be undone."
+            a.ask = .DeleteSheet
+            a.dlg = .Ok
+        }
+        .ShowSheets => { for i in 0..a.b.sheets.len() { if a.b.sheets[i].hidden { a.b.sheets[i].hidden = false; a.b.dirty = true } } }
+        .ToSheet => { a.b.sheets[act.n].hidden = false; a.show_sheet(act.n) }
+        .RowHeight | .ColWidth => {
+            let px = if c == .RowHeight { a.b.sheets[sh].row_px(a.r) } else { a.b.sheets[sh].col_px(a.c) }
+            let t = if c == .RowHeight { "$px" } else { numfmt.general((std.num.max(px, 5) - 5).to_f64() / 7.0, 4) }
+            a.lines[PATH].set(t)
+            a.lines[PATH].all()
+            a.focus = PATH
+            a.dlg = c
+        }
+        .FitCols | .FitRows => {
+            let z = a.b.sheets[sh].used(a.work())
+            if z.r0 > z.r1 || z.c0 > z.c1 { return }
+            a.b.begin(sh, a.sel)
+            if c == .FitCols { a.fit_cols(z) } else { a.fit_rows(z, true) }
+            a.done()
+        }
+        .HideRows | .ShowRows => a.sizes(true, if c == .HideRows { .Some(0) } else { .None }, c == .ShowRows)
+        .HideCols | .ShowCols => a.sizes(false, if c == .HideCols { .Some(0) } else { .None }, c == .ShowCols)
+        .Sum => a.sum(COMMON[act.n].0)
+        .FillDown | .FillRight => a.fill_from(c == .FillDown)
+        .ClearCells | .ClearAll => {
+            let z = a.b.sheets[sh].used(a.work())
+            if a.too_many(z) && !(z.r0 == 0 && z.r1 + 1 == a.b.sheets[sh].rows()) { return }
+            a.toast = ""
+            a.b.begin(sh, a.sel)
+            if z.r0 <= z.r1 && z.c0 <= z.c1 { a.b.clear(sh, z) }
+            if c == .ClearAll { let k = a.sel; a.b.keep_shape(sh); a.unmerge(sh, k); a.b.restyle(sh, if a.all_rows() { k } else { a.work() }, Act { c: .ClearLooks }, true) }
+            a.done()
+        }
+        .ClearLooks => a.restyle(act, true)
+        .SortUp | .SortDown => a.sort(c == .SortDown)
+        .Filter | .Unfilter => a.filter(c == .Unfilter)
+        .FilterMenu => a.list_values(act.n)
+        .FilterOk | .FilterClear | .FilterSort => a.filter_run(act)
+        .Find | .Replace => {
+            if act.n == 1 { a.lines[FIND].set(query) }
+            else if a.sel.one() && a.lines[FIND].s.len == 0 { let t = a.b.show(sh, a.r, a.c).text; if t.len < 60 && !t.contains("\n") { a.lines[FIND].set(t) } }
+            a.lines[FIND].all()
+            a.dlg = .Find
+            a.dlg_swap = c == .Replace
+            a.focus = FIND
+            if act.n == 1 { a.seek(false, false) }
+        }
+        .Next | .Prev => a.seek(c == .Prev, false)
+        .Swap => a.swap_one()
+        .SwapAll => a.seek(false, true)
+        .GoTo => { a.focus = NAME; a.lines[NAME].all() }
+        .SelectAll => {
+            let (r, c0) = (a.r, a.c)
+            let z = a.region()
+            let last = a.last_row()
+            if z.one() || a.sel == z { a.select(0, 0, last, book.MAX_COL) } else { a.select(z.r0, z.c0, z.r1, z.c1); let _ = r + c0 }
+        }
+        .Gridlines => { a.b.sheets[sh].gridlines = !a.b.sheets[sh].gridlines; a.b.dirty = true }
+        .Freeze => a.freeze(a.r, a.c)
+        .FreezeRow => a.freeze(1, 0)
+        .FreezeCol => a.freeze(0, 1)
+        .Unfreeze => a.freeze(0, 0)
+        .Search => {
+            a.focus = QUERY
+            a.lines[QUERY].all()
+            a.open_pop(.Search, a.p.w() / 2 - std.num.clamp(a.p.w() / 4, 110, 169), 34)
+        }
+        .Help => a.dlg = .Help
+        _ => {}
+    }
+}
+
+fn App.zoom_to(mut a: App, n: i64) { a.zoom = std.num.clamp(n, 10, 400); a.layout(); a.reveal(a.r, a.c) }
+
+/// Copy, cut and paste in a text field.
+fn App.line_clip(mut a: App, c: Cmd) {
+    let i = a.focus
+    if c == .Paste { a.ask_paste = true; return }
+    let t = a.lines[i].picked()
+    if t.len == 0 { return }
+    a.offer = .Some(move t)
+    a.clip = .None
+    if c == .Cut { a.lines[i].insert("") }
+}
+
+fn App.type_func(mut a: App, name: str) needs { os.C } {
+    let call = if name == "TODAY" { "TODAY()" } else { "$name(" }
+    if a.editing && a.lines[EDIT].s.starts_with("=") { a.lines[EDIT].insert(call) }
+    else if a.editing { a.lines[EDIT].set("=$call") }
+    else { a.edit("=$call", true, false) }
+    a.focus = EDIT
+    a.pointing = false
+}
+
+fn App.number_format(mut a: App, code: str) needs { os.C, std.sys.Fs } { let i = a.b.fmt_id(code); a.restyle(Act { c: .SetFmt, n: i.to_u64() }, true) }
+
+/// After sheets were added, moved or dropped: shows one of them afresh.
+fn App.moved_sheets(mut a: App, to: u64) {
+    a.clip = .None
+    a.brush_at = .None
+    a.totals = .None
+    a.b.active = std.num.min(to, a.b.sheets.len() - 1)
+    a.top = 0
+    a.left = 0
+    a.layout()
+    a.select(0, 0, 0, 0)
+    if a.b.active < a.tab_first { a.tab_first = a.b.active }
+}
+
+/// The nearest visible sheet, looking right first.
+fn App.next_sheet(mut a: App, from: u64) {
+    for i in from..a.b.sheets.len() { if !a.b.sheets[i].hidden { a.moved_sheets(i); return } }
+    let i = from
+    while i > 0 { i -= 1; if !a.b.sheets[i].hidden { a.moved_sheets(i); return } }
+}
+fn App.drop_sheet(mut a: App) { let sh = a.b.active; a.b.drop_sheet(sh); a.next_sheet(sh) }
+
+fn App.freeze(mut a: App, r: u64, c: u64) {
+    let sh = a.b.active
+    if r + 3 > a.rows.len() + a.top || c + 2 > a.cols.len() + a.left || (r > 1 && r >= a.rows.len()) || (c > 1 && c >= a.cols.len()) { a.say("The frozen part would fill the window. Pick a cell nearer to the top left."); return }
+    a.b.begin(sh, a.sel)
+    a.b.keep_shape(sh)
+    a.b.sheets[sh].shape.freeze_rows = r
+    a.b.sheets[sh].shape.freeze_cols = c
+    a.done()
+    if r + c == 0 { a.top = 0; a.left = 0 }
+    a.layout()
+}
+
+/// Merges the selection, or splits what is merged in it.
+fn App.merge(mut a: App) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    let z = a.sel
+    let held = false
+    for m in a.b.sheets[sh].shape.merges { if m.meets(z) { held = true } }
+    if !held && (z.one() || a.all_rows() || a.all_cols() || a.too_many(z)) { if z.one() || a.all_rows() || a.all_cols() { a.say("Select the cells to merge first.") }; return }
+    a.b.begin(sh, z)
+    a.b.keep_shape(sh)
+    if held { a.unmerge(sh, z); a.done(); a.select(z.r0, z.c0, z.r1, z.c1); return }
+    // The first filled cell gives the value.
+    let first = true
+    let lost = false
+    for r in z.r0..z.r1 + 1 { for c in z.c0..z.c1 + 1 {
+        if a.blank(r, c) { continue }
+        if first && (r != z.r0 || c != z.c0) {
+            let v = a.b.carry(sh, r, c, z.r0.to_i64() - r.to_i64(), z.c0.to_i64() - c.to_i64())
+            let l = a.b.sheets[sh].look(r, c)
+            a.b.put(sh, z.r0, z.c0, v)
+            a.b.put_look(sh, z.r0, z.c0, l)
+        }
+        if !first { lost = true }
+        first = false
+        if r != z.r0 || c != z.c0 { a.b.put(sh, r, c, cell.EMPTY) }
+    } }
+    a.b.sheets[sh].shape.merges.push(z)
+    a.b.restyle(sh, z, Act { c: .Center }, true)
+    a.done()
+    if lost { a.say("Merged. Only the first value was kept; undo brings the others back.") }
+    a.select(z.r0, z.c0, z.r0, z.c0)
+}
+
+/// Inserts or deletes as many rows or columns as are selected.
+fn App.shift(mut a: App, rows: bool, insert: bool) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    let z = a.sel
+    let at = if rows { z.r0 } else { z.c0 }
+    let n = if rows { z.r1 - z.r0 + 1 } else { z.c1 - z.c0 + 1 }
+    let used = if rows { a.b.sheets[sh].rows() } else { a.b.sheets[sh].width() }
+    if if rows { a.all_rows() } else { a.all_cols() } {
+        if !insert { a.run(Act { c: .ClearCells }); return }
+        n = 1
+    }
+    if !insert {
+        if at >= used { return }
+        n = std.num.min(n, used - at)
+    } else if used + n > (if rows { std.num.max(book.MAX_ROW + 1, a.last_row() + 1) } else { book.MAX_COL + 1 }) && used > 0 { a.say("The sheet has no room for more."); return }
+    a.b.begin(sh, z)
+    a.b.shift(sh, at, n, rows, insert)
+    a.done()
+    if a.b.sheets[sh].shape.rules.len() > 0 { a.apply_filter() }
+    a.select(z.r0, z.c0, z.r1, z.c1)
+}
+
+/// Sets or clears the size of the selected rows or columns, in pixels at 100%.
+fn App.sizes(mut a: App, rows: bool, px: Option<u16>, only_hidden: bool) needs { os.C } {
+    let sh = a.b.active
+    let (lo, hi) = if rows { (a.sel.r0, a.sel.r1) } else { (a.sel.c0, a.sel.c1) }
+    let keep_from = lo
+    if px == .Some(0) && (if rows { a.all_rows() } else { a.all_cols() }) { a.say("Something has to stay visible."); return }
+    // Hidden ones next to the selection count when showing again.
+    if only_hidden { while lo > 0 && a.size_of(rows, lo - 1) == 0 { lo -= 1 }; if hi - lo < 5000 { while hi < (if rows { a.last_row() } else { book.MAX_COL }) && a.size_of(rows, hi + 1) == 0 { hi += 1 } } }
+    a.b.begin(sh, a.sel)
+    a.b.keep_shape(sh)
+    if rows && hi >= a.last_row() { hi = std.num.max(a.b.sheets[sh].rows(), lo + 1) + 200 }
+    for i in lo..hi + 1 {
+        if only_hidden && a.size_of(rows, i) != 0 { continue }
+        let p = (if rows { a.b.sheets[sh].row(i) } else { a.b.sheets[sh].col(i) }).to_u32()
+        if rows { if px is .Some(n) { a.b.sheets[sh].shape.heights.insert(p, n) } else { let _ = a.b.sheets[sh].shape.heights.remove(p) } }
+        else { if px is .Some(n) { a.b.sheets[sh].shape.widths.insert(p, n) } else { let _ = a.b.sheets[sh].shape.widths.remove(p) } }
+    }
+    a.done()
+    let _ = keep_from
+}
+fn App.size_of(a: App, rows: bool, i: u64) -> u64 { if rows { a.b.sheets[a.b.active].row_px(i) } else { a.b.sheets[a.b.active].col_px(i) } }
+
+/// Makes rows as high as their text needs; without `always` they only grow.
+pub fn App.fit_rows(mut a: App, z0: book.Area, always: bool) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    let z = a.b.sheets[sh].used(z0)
+    if z.r0 > z.r1 || a.b.sheets[sh].width() == 0 { return }
+    if z.r1 - z.r0 > 20000 { z.r1 = z.r0 + 20000 }
+    a.b.keep_shape(sh)
+    for r in z.r0..z.r1 + 1 {
+        let old = a.b.sheets[sh].row_px(r)
+        if old == 0 { continue }
+        let need: i64 = 20
+        for c in 0..a.b.sheets[sh].width() {
+            if a.b.sheets[sh].at(r, c) == cell.EMPTY { continue }
+            let l = a.b.looks[a.b.sheets[sh].look(r, c).to_u64()]
+            let px = l.size.to_f64() / 3.0
+            let lines: u64 = 1
+            if l.flags & book.WRAP != 0 && !(a.b.sheets[sh].merge_at(r, c) is .Some(_)) {
+                let st = a.style(l, 1.0)
+                let text = a.b.show(sh, r, c).text
+                let room = a.b.sheets[sh].col_px(c).to_f64() - 6.0
+                lines = a.lines_of(st, text, room, true).len()
+            }
+            need = std.num.max(need, (px * 1.25 * lines.to_f64()).ceil().to_i64() + 1)
+        }
+        need = std.num.min(need, 546)
+        if !always && need <= old.to_i64() { continue }
+        let p = a.b.sheets[sh].row(r).to_u32()
+        if need == 20 { let _ = a.b.sheets[sh].shape.heights.remove(p) } else { a.b.sheets[sh].shape.heights.insert(p, need.to_u16()) }
+    }
+}
+
+/// Makes columns as wide as their longest text, looking at the first 20,000 rows and those on screen.
+fn App.fit_cols(mut a: App, z: book.Area) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    a.b.keep_shape(sh)
+    let rows: Vec<u64> = []
+    for r in z.r0..std.num.min(z.r1 + 1, z.r0 + 20000) { rows.push(r) }
+    for s in a.rows { if s.i >= z.r0 + 20000 && s.i <= z.r1 { rows.push(s.i) } }
+    for c in z.c0..z.c1 + 1 {
+        let need: f64 = 0.0
+        for r in rows {
+            if a.blank(r, c) || a.b.sheets[sh].merge_at(r, c) is .Some(_) { continue }
+            let l = a.b.looks[a.b.sheets[sh].look(r, c).to_u64()]
+            let st = a.style(l, 1.0)
+            let text = a.b.show(sh, r, c).text
+            for part in text.split("\n") { need = std.f64.max(need, a.p.fs.width(st, part) + l.indent.to_f64() * 9.0) }
+        }
+        if need > 0.0 { let p = a.b.sheets[sh].col(c).to_u32(); a.b.sheets[sh].shape.widths.insert(p, std.num.min(need.ceil().to_i64() + 9, 1790).to_u16()) }
+    }
+}
+
+/// AutoSum: offers the numbers above or to the left, or totals a selected block at once.
+fn App.sum(mut a: App, name: str) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    if !a.sel.one() && !(a.b.sheets[sh].merge_at(a.r, a.c) is .Some(_)) {
+        let z = a.b.sheets[sh].used(a.work())
+        if z.r0 > z.r1 || z.c0 > z.c1 { a.say("There are no numbers in the selection."); return }
+        // An empty last row takes the totals, else the row below does.
+        let last = a.sel.r1
+        let free = last < a.last_row() && last > z.r0
+        for c in z.c0..z.c1 + 1 { if last < a.b.sheets[sh].rows() && !a.blank(last, c) { free = false } }
+        let one_row = z.r0 == z.r1 && !free
+        let to = if one_row { z.r0 } else if free { last } else { z.r1 + 1 }
+        let end = if free { last - 1 } else { z.r1 }
+        if to > a.last_row() || (one_row && z.c1 >= book.MAX_COL) { return }
+        a.b.begin(sh, a.sel)
+        if one_row {
+            let _ = a.b.enter(sh, z.r0, z.c1 + 1, "=$name(${area_name(z, a.last_row())})")
+            a.done()
+            a.go(z.r0, z.c1 + 1)
+            return
+        }
+        for c in z.c0..z.c1 + 1 { let _ = a.b.enter(sh, to, c, "=$name(${area_name(book.Area { r0: z.r0, c0: c, r1: end, c1: c }, a.last_row())})") }
+        a.done()
+        a.select(to, z.c0, to, z.c1)
+        a.reveal(to, z.c0)
+        return
+    }
+    let (r, c) = (a.r, a.c)
+    let up = r
+    // A gap right above is allowed when numbers follow it.
+    while up > 0 && a.is_number(up - 1, c) { up -= 1 }
+    let left = c
+    if up == r { while left > 0 && a.is_number(r, left - 1) { left -= 1 } }
+    let last = a.last_row()
+    let t = if up < r { area_name(book.Area { r0: up, c0: c, r1: r - 1, c1: c }, last) } else if left < c { area_name(book.Area { r0: r, c0: left, r1: r, c1: c - 1 }, last) } else { "" }
+    a.edit("=$name($t)", true, false)
+    let end = a.lines[EDIT].s.len - 1
+    a.lines[EDIT].at = end
+    a.lines[EDIT].mark = end - t.len
+}
+fn App.is_number(mut a: App, r: u64, c: u64) -> bool needs { os.C } { a.b.value(a.b.active, r, c) is .Num(_) }
+
+/// Does the first row of an area look like names for its columns?
+fn App.has_head(mut a: App, z: book.Area) -> bool needs { os.C } {
+    if z.r0 == z.r1 { return false }
+    let sh = a.b.active
+    let differs = false
+    for c in z.c0..z.c1 + 1 {
+        match a.b.value(sh, z.r0, c) { .Str(_) => {}, .Empty => { continue }, _ => { return false } }
+        let bold = a.b.looks[a.b.sheets[sh].look(z.r0, c).to_u64()].flags & book.BOLD != 0
+        let under = a.b.looks[a.b.sheets[sh].look(z.r0 + 1, c).to_u64()].flags & book.BOLD != 0
+        if !(a.b.value(sh, z.r0 + 1, c) is .Str(_)) || (bold && !under) { differs = true }
+    }
+    differs
+}
+
+/// The block a sort or filter works on: the selection, or the data around a cell or in a column.
+fn App.block(mut a: App) -> book.Area needs { os.C } {
+    let sh = a.b.active
+    let z = a.b.sheets[sh].used(a.work())
+    if a.sel.c0 == a.sel.c1 && (a.sel.r0 == a.sel.r1 || a.all_rows()) || a.sel.one() {
+        // From an empty top cell of a column, the first filled one leads to the data.
+        if a.all_rows() { let r: u64 = 0; while r < std.num.min(a.b.sheets[sh].rows(), 1000) && a.blank(r, a.c) { r += 1 }; a.r = r; let k = a.region(); a.r = 0; return k }
+        return a.region()
+    }
+    z
+}
+
+fn App.sort(mut a: App, down: bool) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    let was = a.sel
+    let z = a.block()
+    if a.b.sheets[sh].shape.filter is .Some(f) { if f.has(a.r, a.c) || a.all_rows() { z = book.Area { r1: std.num.min(f.r1, a.b.sheets[sh].rows().saturating_sub(1)), ..f } } }
+    if z.r1 <= z.r0 { a.say("Select a cell in the data to sort."); return }
+    if a.b.sheets[sh].shape.filter is .Some(f) && f.r0 == z.r0 || a.has_head(z) { z.r0 += 1 }
+    a.sort_area(z, a.c, down)
+    a.select(was.r0, was.c0, was.r1, was.c1)
+}
+fn App.sort_area(mut a: App, z: book.Area, col: u64, down: bool) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    for m in a.b.sheets[sh].shape.merges { if m.meets(z) { a.say("Merged cells are in the way. Split them, then sort."); return } }
+    a.b.begin(sh, z)
+    a.b.sort(sh, z, col, down)
+    if a.b.sheets[sh].shape.rules.len() > 0 { a.hide_by_rules() }
+    a.done()
+}
+
+fn App.filter(mut a: App, clear: bool) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    let on = a.b.sheets[sh].shape.filter is .Some(_)
+    if clear && !on { a.say("There is no filter on this sheet."); return }
+    let z = if on { a.sel } else { a.block() }
+    if !on && z.r1 <= z.r0 { a.say("Select a cell in the data to filter."); return }
+    a.b.begin(sh, a.sel)
+    a.b.keep_shape(sh)
+    a.b.sheets[sh].shape.rules.clear()
+    a.b.sheets[sh].shape.shown = .None
+    if !clear { a.b.sheets[sh].shape.filter = if on { .None } else { .Some(z) } }
+    a.done()
+    a.reveal(a.r, a.c)
+}
+
+/// Opens a column's filter list with its different values.
+fn App.list_values(mut a: App, col: u64) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    let f = a.b.sheets[sh].shape.filter ?? { return }
+    a.b.sheets[sh].finish_reading()
+    let last = std.num.min(f.r1, a.b.sheets[sh].rows().saturating_sub(1))
+    let pc = a.b.sheets[sh].col(col)
+    let mine: u64 = 0xffffffff
+    for i in 0..a.b.sheets[sh].shape.rules.len() { if a.b.sheets[sh].shape.rules[i].col == pc { mine = i } }
+    let seen: Map<str, u8> = Map.new()
+    let nums: Vec<(f64, str)> = []
+    let texts: Vec<(str, str)> = []
+    let blank = false
+    for r in f.r0 + 1..last + 1 {
+        let t = a.b.show(sh, r, col).text
+        if t.len == 0 { blank = true; continue }
+        let low = std.text.lower(t)
+        if seen.contains(low) { continue }
+        if seen.len() >= 200000 { a.say("Only the first 200,000 different values are listed."); break }
+        if a.b.value(sh, r, col) is .Num(x) { nums.push((x, t)) } else { texts.push((low.clone(), t)) }
+        seen.insert(move low, 1)
+    }
+    nums.sort_by { x, y => calc.order(x.0, y.0) }
+    texts.sort_by { x, y => x.0.cmp(y.0) }
+    let all: Vec<str> = []
+    for x in nums { all.push(x.1.clone()) }
+    for x in texts { all.push(x.1.clone()) }
+    if blank { all.push("") }
+    a.values.clear()
+    for t in all {
+        let on = mine == 0xffffffff || !a.b.sheets[sh].shape.rules[mine].out.contains(std.text.lower(t))
+        a.values.push((t.clone(), on))
+    }
+    a.open_pop(.FilterMenu, a.under_x, a.under_y)
+    a.pop.n = col
+}
+
+fn App.filter_run(mut a: App, act: Act) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    let col = a.pop.n
+    a.shut()
+    if act.c == .FilterSort {
+        let f = a.b.sheets[sh].shape.filter ?? { return }
+        let z = book.Area { r0: f.r0 + 1, r1: std.num.min(f.r1, a.b.sheets[sh].rows().saturating_sub(1)), ..f }
+        if z.r1 > z.r0 { a.sort_area(z, col, act.n == 1) }
+        return
+    }
+    let pc = a.b.sheets[sh].col(col)
+    let out: Map<str, u8> = Map.new()
+    let left: u64 = 0
+    if act.c == .FilterOk { for v in a.values { if v.1 { left += 1 } else { out.insert(std.text.lower(v.0), 1) } } }
+    if act.c == .FilterOk && left == 0 { a.say("Tick at least one value."); return }
+    a.b.begin(sh, a.sel)
+    a.b.keep_shape(sh)
+    let i: u64 = 0
+    while i < a.b.sheets[sh].shape.rules.len() { if a.b.sheets[sh].shape.rules[i].col == pc { a.b.sheets[sh].shape.rules.try_remove(i) } else { i += 1 } }
+    if out.len() > 0 { a.b.sheets[sh].shape.rules.push(book.Rule { col: pc, out }) }
+    a.hide_by_rules()
+    a.done()
+    a.top = 0
+    a.layout()
+}
+
+fn App.apply_filter(mut a: App) needs { os.C } { a.hide_by_rules() }
+
+/// Hides the rows that a filter rule leaves out.
+fn App.hide_by_rules(mut a: App) needs { os.C } {
+    let sh = a.b.active
+    let f = a.b.sheets[sh].shape.filter ?? { return }
+    a.b.sheets[sh].shape.shown = .None
+    if a.b.sheets[sh].shape.rules.len() == 0 { return }
+    let cols: Vec<u64> = []
+    for q in a.b.sheets[sh].shape.rules {
+        let at: u64 = 0xffffffff
+        for c in f.c0..f.c1 + 1 { if a.b.sheets[sh].col(c) == q.col { at = c } }
+        cols.push(at)
+    }
+    let gone: Vec<u64> = []
+    for r in f.r0 + 1..std.num.min(f.r1 + 1, a.b.sheets[sh].rows()) {
+        for i in 0..cols.len() {
+            if cols[i] == 0xffffffff { continue }
+            let t = std.text.lower(a.b.show(sh, r, cols[i]).text)
+            if a.b.sheets[sh].shape.rules[i].out.contains(t) { gone.push(r); break }
+        }
+    }
+    a.b.sheets[sh].hide_rows(gone)
+}

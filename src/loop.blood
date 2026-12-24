@@ -1,0 +1,110 @@
+/// The window's life: events in, frames out, long work in slices between them.
+namespace ui
+
+/// Draws the whole window.
+pub fn App.draw(mut a: App) needs { os.C, std.sys.Fs } {
+    loop {
+        a.p.hits.clear()
+        a.p.boxes.clear()
+        a.layout()
+        if !a.editing { let s = a.b.source(a.b.active, a.r, a.c); a.lines[EDIT].set(s) }
+        a.frame()
+        a.grid()
+        a.editor()
+        a.menu()
+        a.dialog()
+        a.tooltip()
+        if a.toast.len > 0 {
+            let s = a.toast.clone()
+            let w = a.p.wide(s, 12.5, 0) + 28
+            let x = (a.p.w() - w) / 2
+            let y = a.p.h() - 86
+            a.p.round(x, y, w, 26, 5, 0x333333)
+            let _ = a.p.text(x + 14, y + 17, s, 12.5, 0, 0xffffff)
+        }
+        // A script the built-in font lacks: load more fonts and draw again.
+        if !a.spare_fonts() { return }
+    }
+}
+
+/// One event. True when the window should be drawn again.
+pub fn App.turn(mut a: App, move e: x11.Event) -> bool needs { os.C, std.sys.Fs } {
+    match e {
+        .Key { sym, ch, mods } => { a.held = mods; a.key(sym, ch, mods); true }
+        .Press { x, y, button, mods, time } => { a.held = mods; a.press(x, y, button, mods, time); true }
+        .Release { x, y, button } => { if button != 1 { return false }; let c = a.held.ctrl; a.released(x, y, c); true }
+        .Motion { x, y, held } => a.moved(x, y, held)
+        .Resize { w, h } => { a.p.c = gfx.Canvas.new(std.num.max(w, 320), std.num.max(h, 240)); a.shut(); true }
+        .Expose => true
+        .Shown => false
+        .Paste { text } => { a.pasted(text); true }
+        .Close => { a.run(Act { c: .Quit }); true }
+    }
+}
+
+/// A slice of what waits to be done. True when the window has news to show.
+fn App.idle(mut a: App) -> bool needs { os.C, std.sys.Fs } {
+    if a.hunt is .Some(_) { return a.hunt_step() }
+    if a.reading() is .Some(i) { a.b.sheets[i].file[0].scan(8 << 20); a.totals = .None; return true }
+    a.count_step()
+}
+fn App.reading(a: App) -> Option<u64> {
+    for i in 0..a.b.sheets.len() { if a.b.sheets[i].file.len() > 0 && !a.b.sheets[i].file[0].done() { return .Some(i) } }
+    .None
+}
+fn App.waits(a: App) -> bool {
+    if a.hunt is .Some(_) || a.reading() is .Some(_) { return true }
+    if a.totals is .Some(t) { !t.done || t.a != a.sel || t.sheet != a.b.active } else { !a.sel.one() }
+}
+
+/// Runs until the window closes.
+pub fn App.live(mut a: App, mut w: x11.Window) needs { os.C, std.sys.Fs, std.sys.Clock } fails { x11.NoDisplay } {
+    let t0 = std.perf.now_ns()
+    let title = ""
+    let stale = false
+    let drawn_at: i64 = 0
+    let clock: i64 = -1000000
+    let shape: u8 = 0
+    loop {
+        a.ms = ((std.perf.now_ns() - t0) / 1000000).to_i64()
+        if a.ms - clock > 1000 {
+            // The date and time that formulas see.
+            clock = a.ms
+            let t = std.time.wall_ns()
+            let off = std.sys.Clock.zone_offset(std.time.Timestamp { ns: t }) catch { _ => 0 }
+            a.b.now = (t / 1000000 + off * 1000).to_f64() / 86400000.0 + 25569.0
+        }
+        if a.toast.len > 0 && a.ms >= a.toast_until { a.toast = ""; stale = true }
+        if stale && !w.busy() {
+            a.draw()
+            w.present(a.p.c.px, a.p.c.w, a.p.c.h)
+            stale = false
+            drawn_at = a.ms
+        }
+        let now = "${if a.b.dirty { "• " } else { "" }}${a.name} - Bloodsheet"
+        if now != title { w.title(now); title = now }
+        if a.pointer != shape { shape = a.pointer; w.pointer(shape) }
+        if a.offer is .Some(_) { if std.mem.take(mut a.offer) is .Some(s) { w.offer(move s) } }
+        if a.ask_paste { a.ask_paste = false; w.ask_paste() }
+        if a.then_name { a.then_name = false; a.ask_name(); stale = true; continue }
+        if a.quit { return }
+        if a.later != .None && !stale && !w.busy() { a.do_later(); stale = true; continue }
+        let busy = a.waits()
+        let creeps = match a.drag { .None => false, _ => true }
+        let ready = a.p.mx >= 0 && !a.tip && a.hot < a.p.hits.len() && a.drag is .None
+        let wait: i64 = if busy && !w.busy() { 0 } else if w.busy() { 1000 } else if creeps { 40 } else if ready { std.num.clamp(a.rest_at + 500 - a.ms, 1, 500) } else if a.toast.len > 0 { std.num.max(a.toast_until - a.ms, 1) } else { -1 }
+        if w.next(wait.to_i32())? is .Some(e) {
+            a.owns = w.owns_clip
+            if a.turn(move e) { stale = true }
+            while w.next(0)? is .Some(more) { a.owns = w.owns_clip; a.ms = ((std.perf.now_ns() - t0) / 1000000).to_i64(); if a.turn(move more) { stale = true }; if a.quit { break } }
+            if a.p.c.w != std.num.max(w.w, 320) { stale = true }
+            continue
+        }
+        if busy {
+            let news = a.idle()
+            // Progress is shown ten times a second; the end of the work at once.
+            if news && (a.ms - drawn_at > 100 || !a.waits()) { stale = true }
+        } else if creeps { if a.creep() { stale = true } }
+        else if ready && a.ms - a.rest_at >= 499 { a.tip = true; stale = true }
+    }
+}

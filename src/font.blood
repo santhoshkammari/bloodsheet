@@ -252,6 +252,8 @@ pub struct Fonts {
     names: Vec<str> = []
     cache: Map<u64, Glyph> = Map.new()
     ink: Vec<u8> = []
+    /// A character no loaded face has was asked for.
+    lacks: bool = false
 }
 
 /// Rasterises line segments into a cached mask. `y` grows downwards, 0 is the baseline.
@@ -287,6 +289,7 @@ pub struct Style { face: u64, q: u64 }
 pub fn style(face: u64, px: f64) -> Style { Style { face, q: (px * 4.0 + 0.5).to_u64() } }
 
 pub fn Fonts.glyph(mut fs: Fonts, st: Style, c: u32, sub: u64) -> Glyph {
+    if c < 32 { return Glyph { at: 0, w: 0, h: 0, left: 0, top: 0, adv: 0.0 } }
     let key = (st.face << 48) | (st.q << 32) | (sub << 24) | c.to_u64()
     if fs.cache.lookup(key) is .Some(g) { return g }
     let segs: Vec<(Pt, Pt)> = []
@@ -294,8 +297,10 @@ pub fn Fonts.glyph(mut fs: Fonts, st: Style, c: u32, sub: u64) -> Glyph {
     {
         let own = fs.faces[st.face].gid(c)
         let fi = st.face
-        if own == 0 {
-            for i in 0..fs.faces.len() { if fs.faces[i].gid(c) != 0 { fi = i; break } }
+        if own == 0 && c > 32 {
+            let found = false
+            for i in 0..fs.faces.len() { if fs.faces[i].gid(c) != 0 { fi = i; found = true; break } }
+            if !found { fs.lacks = true }
         }
         let f: view Face = fs.faces[fi]
         let gid = f.gid(c)

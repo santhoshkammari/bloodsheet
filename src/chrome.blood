@@ -1,0 +1,299 @@
+/// Everything around the grid: title, ribbon, formula bar, sheet tabs and status.
+namespace ui
+
+const MID: i64 = 68
+
+/// A letter button such as B, I or U.
+fn Pen.letter(mut p: Pen, s: str, x: i64, act: Act, on: bool, face: u64, size: f64) {
+    let over = p.hit(x - 11, MID, 22, 22, act)
+    if on { p.round(x - 11, MID, 22, 22, 4, 0xd5ebdf) } else if over { p.round(x - 11, MID, 22, 22, 4, HOVER) }
+    p.centered(x - 11, MID + 15, 22, s, size, face, INK)
+}
+fn Pen.at(mut p: Pen, id: u16, x: i64, c: Cmd, on: bool) { p.tool(id, x - 11, MID, 22, Act { c }, on) }
+fn Pen.sep(mut p: Pen, x: i64) { p.rect(x, MID + 2, 1, 18, 0xe1e1e1) }
+
+/// A button with an icon and words; returns where the next one starts.
+fn Pen.wordy(mut p: Pen, id: u16, s: str, x: i64, act: Act, on: bool) -> i64 {
+    let w = p.wide(s, 12.0, 0) + (if id == NO_ICON { 16 } else { 32 })
+    if x + w > p.w() - 12 { return x }
+    let over = p.hit(x, MID, w, 22, act)
+    if on { p.round(x, MID, w, 22, 4, 0xd5ebdf) } else if over { p.round(x, MID, w, 22, 4, HOVER) }
+    if id != NO_ICON { p.icon(id, x + 6, MID + 4, 14, false) }
+    let _ = p.text(x + (if id == NO_ICON { 8 } else { 25 }), MID + 15, s, 12.0, 0, INK)
+    x + w + 4
+}
+
+/// A box with the current choice and an arrow.
+fn Pen.combo(mut p: Pen, s: str, x: i64, w: i64, c: Cmd) {
+    let over = p.hit(x, MID + 1, w, 20, Act { c })
+    p.panel(x, MID + 1, w, 20, 3, 0xffffff, if over { 0x8a8a8a } else { LINE })
+    p.fit(x + 6, MID + 15, w - 20, s, 12.0, 0, INK)
+    p.icon(I_CHEVRON, x + w - 13, MID + 7, 9, false)
+}
+
+pub fn App.frame(mut a: App) {
+    let w = a.p.w()
+    a.p.rect(0, 0, w, (a.gy.to_f64() / a.p.k).to_i64() - 14, BACK)
+    a.p.icon(I_LOGO, 10, 9, 20, false)
+    let title = if a.b.dirty { "${a.name} •" } else { a.name.clone() }
+    let half = std.num.clamp(w / 4, 110, 169)
+    a.p.fit(38, 23, w / 2 - half - 48, title, 13.0, 1, INK)
+    a.p.panel(w / 2 - half, 6, half * 2, 26, 4, 0xffffff, if a.focus == QUERY { GREEN } else { LINE })
+    a.p.icon(I_FIND, w / 2 - half + 8, 12, 13, false)
+    let _ = a.p.hit(w / 2 - half, 6, half * 2, 26, Act { c: .Search })
+    if a.focus == QUERY || a.lines[QUERY].s.len > 0 { a.p.field(a.lines[QUERY], w / 2 - half + 24, 9, half * 2 - 28, 20, 12.5, QUERY, a.focus == QUERY) }
+    else { a.p.fit(w / 2 - half + 28, 23, half * 2 - 34, "Search for tools, functions and cells (Alt + Q)", 12.5, 0, DIM) }
+    if a.p.hit(w - 32, 7, 24, 24, Act { c: .Help }) { a.p.round(w - 32, 7, 24, 24, 4, HOVER) }
+    a.p.icon(I_HELP, w - 28, 11, 16, false)
+    a.tabs(w)
+    a.p.panel(6, 64, w - 13, 29, 5, 0xffffff, 0xdcdcdc)
+    match a.tab { .Insert => a.insert_tab(), .Formulas => a.formula_tab(), .Data => a.data_tab(), .View => a.view_tab(), _ => a.home_tab() }
+    a.formula_bar(w)
+    a.foot(w, a.p.h())
+}
+
+fn App.tabs(mut a: App, w: i64) {
+    let x: i64 = 14
+    let names: [(str, Cmd); 7] = [("File", .FileMenu), ("Home", .Home), ("Insert", .Insert), ("Formulas", .Formulas), ("Data", .Data), ("View", .View), ("Help", .Help)]
+    for t in names {
+        let on = t.1 == a.tab
+        let n = a.p.wide(t.0, 13.0, if on { 1 } else { 0 })
+        let act = if t.1 == .FileMenu || t.1 == .Help { Act { c: t.1 } } else { Act { c: .Ribbon, n: t.1.at() } }
+        if a.p.hit(x - 7, 37, n + 14, 23, act) { a.p.round(x - 7, 38, n + 14, 21, 4, HOVER) }
+        let _ = a.p.text(x, 52, t.0, 13.0, if on { 1 } else { 0 }, INK)
+        if on { a.p.round(x, 57, n, 2, 1, GREEN) }
+        x += n + 20
+    }
+    let b = w - 69
+    if a.p.hit(b, 38, 45, 21, Act { c: .Save }) { a.p.round(b, 38, 62, 21, 4, 0x0e6b38) } else { a.p.round(b, 38, 62, 21, 4, GREEN) }
+    let _ = a.p.text(b + 10, 52, "Save", 12.5, 1, 0xffffff)
+    a.p.rect(b + 44, 42, 1, 13, 0x5fa981)
+    let _ = a.p.hit(b + 45, 38, 17, 21, Act { c: .FileMenu })
+    a.p.icon_in(I_CHEVRON, b + 49, 44, 9, 0xffffff)
+    let over = a.p.hit(b - 62, 38, 56, 21, Act { c: .Open })
+    a.p.panel(b - 62, 38, 56, 21, 4, if over { HOVER } else { 0xffffff }, LINE)
+    a.p.icon(I_OPEN, b - 56, 42, 13, false)
+    let _ = a.p.text(b - 38, 52, "Open", 12.5, 0, INK)
+}
+
+fn App.home_tab(mut a: App) {
+    let l = a.look()
+    let w = a.p.w()
+    a.p.tool(I_UNDO, 12, MID, 20, Act { c: .Undo }, false)
+    a.p.tool(I_REDO, 33, MID, 20, Act { c: .Redo }, false)
+    a.p.sep(56)
+    a.p.at(I_PASTE, 70, .Paste, false)
+    a.p.arrow(81, MID, Act { c: .PasteMenu })
+    let brush = a.brush_at is .Some(_)
+    a.p.at(I_BRUSH, 103, .Painter, brush)
+    let name = a.b.fonts[l.font.to_u64()].clone()
+    a.p.combo(name, 119, 96, .FontMenu)
+    a.p.combo(numfmt.exact(l.size.to_f64() / 4.0), 216, 42, .SizeMenu)
+    a.p.letter("A^", 272, Act { c: .Bigger }, false, 0, 13.0)
+    a.p.letter("Aˇ", 296, Act { c: .Smaller }, false, 0, 11.5)
+    a.p.letter("B", 322, Act { c: .Bold }, l.flags & book.BOLD != 0, 1, 14.0)
+    a.p.letter("I", 346, Act { c: .Italic }, l.flags & book.ITALIC != 0, 2, 14.0)
+    a.p.letter("U", 370, Act { c: .Under }, l.flags & book.UNDER != 0, 0, 14.0)
+    a.p.rect(366, MID + 17, 8, 1, INK)
+    a.p.letter("ab", 395, Act { c: .Strike }, l.flags & book.STRIKE != 0, 0, 12.5)
+    a.p.rect(388, MID + 11, 14, 1, INK)
+    a.p.tool(I_BORDER, 410, MID, 20, Act { c: .SetBorder, n: a.last_border }, false)
+    a.p.arrow(430, MID, Act { c: .BorderMenu })
+    a.p.tool(I_FILL, 446, MID, 20, Act { c: .SetFill, n: a.last_fill.to_u64() }, false)
+    a.p.rect(449, MID + 17, 14, 3, a.last_fill)
+    a.p.arrow(466, MID, Act { c: .FillMenu })
+    a.p.letter("A", 493, Act { c: .SetColor, n: a.last_color.to_u64() }, false, 0, 13.0)
+    a.p.rect(486, MID + 17, 14, 3, a.last_color)
+    a.p.arrow(504, MID, Act { c: .ColorMenu })
+    a.p.sep(520)
+    a.p.at(I_LEFT, 534, .Left, l.halign == 1)
+    a.p.at(I_CENTER, 557, .Center, l.halign == 2)
+    a.p.at(I_RIGHT, 580, .Right, l.halign == 3)
+    a.p.arrow(591, MID, Act { c: .AlignMenu })
+    a.p.at(I_WRAP, 617, .Wrap, l.flags & book.WRAP != 0)
+    let merged = a.b.sheets[a.b.active].merge_at(a.r, a.c) is .Some(_)
+    a.p.at(I_MERGE, 643, .Merge, merged)
+    a.p.sep(661)
+    a.p.combo(fmt_name(a.b.fmts[l.fmt.to_u64()]), 670, 100, .FmtMenu)
+    a.p.letter("$$", 785, Act { c: .Currency }, false, 0, 14.0)
+    a.p.letter("%", 809, Act { c: .Percent }, false, 0, 13.0)
+    a.p.letter(",", 831, Act { c: .Comma }, false, 1, 17.0)
+    a.p.letter(".0", 854, Act { c: .LessDec }, false, 0, 11.5)
+    a.p.letter(".00", 879, Act { c: .MoreDec }, false, 0, 11.5)
+    a.p.sep(897)
+    // Each of these has a main action or a menu; the ones that do not fit are still in the search box.
+    let more: [(u16, Cmd, Cmd); 5] = [(I_INSERT, .InsertMenu, .None), (I_DELETE, .DeleteMenu, .None), (I_FORMAT, .FormatMenu, .None), (I_SUM, .Sum, .SumMenu), (I_CLEAR, .ClearMenu, .None)]
+    let x: i64 = 908
+    for m in more {
+        if x + 40 > w { return }
+        a.p.tool(m.0, x, MID, 22, Act { c: m.1 }, false)
+        a.p.arrow(x + 22, MID, Act { c: if m.2 == .None { m.1 } else { m.2 } })
+        x += 42
+    }
+    a.p.sep(x)
+    x += 8
+    for m in [(I_FILTER, Cmd.SortMenu), (I_FIND, .FindMenu), (I_FREEZE, .FreezeMenu)] {
+        if x + 40 > w { return }
+        a.p.tool(m.0, x, MID, 22, Act { c: m.1 }, false)
+        a.p.arrow(x + 22, MID, Act { c: m.1 })
+        x += 42
+    }
+}
+
+/// The menu name of a number format.
+fn fmt_name(code: str) -> str {
+    for f in FORMATS { if f.1 == code { return f.0.clone() } }
+    if code == "0" || code == "#,##0.00" || code == "#,##0" { return "Number" }
+    if code.contains("%") { return "Percentage" }
+    if numfmt.is_date(code) { return if numfmt.has_day(code) { "Date" } else { "Time" } }
+    if code.contains("$$") || code.contains("€") || code.contains("₹") || code.contains("£") { return "Currency" }
+    "Custom"
+}
+
+fn App.insert_tab(mut a: App) {
+    let x: i64 = 12
+    for i in [(I_ROW, "Rows", Cmd.InsertRows), (I_COL, "Columns", .InsertCols), (I_SHEET, "Sheet", .InsertSheet), (I_SUM, "AutoSum", .Sum)] { x = a.p.wordy(i.0, i.1, x, Act { c: i.2 }, false) }
+    let _ = a.p.wordy(NO_ICON, "fx  Function", x, Act { c: .FuncMenu }, false)
+}
+
+fn App.formula_tab(mut a: App) {
+    let x = a.p.wordy(NO_ICON, "fx  Insert function", 12, Act { c: .FuncMenu }, false)
+    x = a.p.wordy(I_SUM, "AutoSum", x, Act { c: .Sum }, false)
+    a.p.sep(x)
+    x += 6
+    for i in [1u64, 2, 4, 5, 6, 8, 9, 10, 14, 16] { x = a.p.wordy(NO_ICON, COMMON[i].0, x, Act { c: .Func, n: i }, false) }
+}
+
+fn App.data_tab(mut a: App) {
+    let x: i64 = 12
+    let sh = a.b.active
+    let on = a.b.sheets[sh].shape.filter is .Some(_)
+    for i in [(I_UP, "Sort A to Z", Cmd.SortUp), (I_DOWN, "Sort Z to A", .SortDown), (I_FILTER, "Filter", .Filter), (I_FILTERED, "Clear filter", .Unfilter), (I_FIND, "Find", .Find), (I_FIND, "Replace", .Replace), (I_BOTTOM, "Fill down", .FillDown), (I_GOTO, "Fill right", .FillRight)] { x = a.p.wordy(i.0, i.1, x, Act { c: i.2 }, on && i.2 == .Filter) }
+}
+
+fn App.view_tab(mut a: App) {
+    let sh = a.b.active
+    let g = a.b.sheets[sh].gridlines
+    let f = a.b.sheets[sh].shape.freeze_rows + a.b.sheets[sh].shape.freeze_cols > 0
+    let x = a.p.wordy(I_GRID, "Gridlines", 12, Act { c: .Gridlines }, g)
+    x = a.p.wordy(I_FREEZE, "Freeze panes", x, Act { c: .FreezeMenu }, f)
+    x = a.p.wordy(I_ZOOMIN, "Zoom in", x, Act { c: .ZoomIn }, false)
+    x = a.p.wordy(I_ZOOMOUT, "Zoom out", x, Act { c: .ZoomOut }, false)
+    x = a.p.wordy(NO_ICON, "100%", x, Act { c: .ZoomSet, n: 100 }, false)
+    let _ = a.p.wordy(I_SHEET, "Unhide all sheets", x, Act { c: .ShowSheets }, false)
+}
+
+fn App.formula_bar(mut a: App, w: i64) {
+    let y: i64 = 97
+    let h: i64 = if a.bar_tall { 59 } else { 19 }
+    a.p.panel(6, y, 92, 19, 3, 0xffffff, if a.focus == NAME { GREEN } else { LINE })
+    a.p.field(a.lines[NAME], 7, y + 1, 90, 17, 12.0, NAME, a.focus == NAME)
+    a.p.panel(106, y, 64, 19, 3, 0xffffff, LINE)
+    let live = a.editing
+    if live { let _ = a.p.hit(108, y, 19, 19, Act { c: .Cancel }); let _ = a.p.hit(128, y, 19, 19, Act { c: .Commit }) }
+    a.p.icon(I_CLOSE, 112, y + 5, 10, !live)
+    a.p.icon(I_CHECK, 132, y + 5, 10, !live)
+    if a.p.hit(149, y, 19, 19, Act { c: .FuncMenu }) { a.p.round(149, y + 1, 19, 17, 3, HOVER) }
+    let _ = a.p.text(152, y + 13, "fx", 13.0, 2, INK)
+    a.p.panel(177, y, w - 184, h, 3, 0xffffff, if live && a.in_bar { GREEN } else { LINE })
+    let on = live && a.in_bar
+    a.p.field(a.lines[EDIT], 179, y + 1, w - 206, h - 2, 12.5, EDIT, on)
+    if a.p.hit(w - 24, y, 17, 19, Act { c: .BarTall }) { a.p.round(w - 23, y + 2, 15, 15, 3, HOVER) }
+    a.p.icon(I_CHEVRON, w - 20, y + 5, 9, false)
+}
+
+fn App.foot(mut a: App, w: i64, h: i64) {
+    let sh = a.b.active
+    a.p.rect(0, h - 50, w, 50, BACK)
+    a.p.rect(w - 11, (a.gy.to_f64() / a.p.k).to_i64() - 15, 11, h, 0xf7f7f7)
+    // Scrollbars: how far is measured against the used part of the sheet, not all of it.
+    let (vy, vh) = a.vthumb()
+    a.p.c.round(a.p.c.w - a.p.px(8), vy, a.p.px(5), vh, a.p.px(2), if a.drag is .VBar { 0x7a7a7a } else { 0xb4b4b4 })
+    let (hx, hw) = a.hthumb()
+    a.p.c.round(hx, a.p.px(h - 47), hw, a.p.px(5), a.p.px(2), if a.drag is .HBar { 0x7a7a7a } else { 0xb4b4b4 })
+    // Sheet tabs.
+    let y = h - 40
+    a.p.rect(0, y, w, 22, 0xf7f7f7)
+    a.p.rect(0, y, w, 1, 0xdcdcdc)
+    for i in [(I_PREV, 6i64, Act { c: .Prev, n: 1 }), (I_NEXT, 26, Act { c: .Next, n: 1 }), (I_MENU, 46, Act { c: .SheetList })] {
+        if a.p.hit(i.1, y + 2, 18, 18, i.2) { a.p.round(i.1, y + 2, 18, 18, 3, HOVER) }
+        a.p.icon(i.0, i.1 + 3, y + 5, 12, false)
+    }
+    let x: i64 = 72
+    for i in a.tab_first..a.b.sheets.len() {
+        if a.b.sheets[i].hidden { continue }
+        let on = i == sh
+        let naming = on && a.focus == TAB
+        let name = if naming { a.lines[TAB].s.clone() } else { a.b.sheets[i].name.clone() }
+        let n = a.p.wide(name, 13.0, if on { 1 } else { 0 }) + 22
+        if x + n > w - 40 { break }
+        let over = a.p.hit(x, y + 1, n, 21, Act { c: .ToSheet, n: i })
+        if on { a.p.rect(x, y + 1, n, 20, 0xffffff); a.p.rect(x + 8, y + 18, n - 16, 2, GREEN) } else if over { a.p.rect(x, y + 1, n, 20, HOVER) }
+        if naming { a.p.field(a.lines[TAB], x + 5, y + 3, n - 6, 15, 13.0, TAB, true) }
+        else { let _ = a.p.text(x + 11, y + 14, name, 13.0, if on { 1 } else { 0 }, if on { 0x0b5a2f } else { INK }) }
+        a.p.rect(x + n, y + 5, 1, 12, 0xd5d5d5)
+        x += n + 1
+    }
+    if a.p.hit(x + 6, y + 2, 18, 18, Act { c: .InsertSheet }) { a.p.round(x + 6, y + 2, 18, 18, 3, HOVER) }
+    a.p.icon(I_PLUS, x + 9, y + 5, 12, false)
+    a.status(w, h)
+}
+
+fn App.vthumb(a: App) -> (i64, i64) {
+    let sh = a.b.active
+    let track = a.gb - a.gy
+    let seen = std.num.max(a.rows.len(), 1).to_i64()
+    let all = std.num.max(a.b.sheets[sh].lines().to_i64() + 20, a.top.to_i64() + seen + 10)
+    let n = std.num.max(track * seen / all, a.p.px(24))
+    (a.gy + (track - n) * a.top.to_i64() / std.num.max(all - seen, 1), n)
+}
+fn App.hthumb(a: App) -> (i64, i64) {
+    let track = a.gr - a.gx
+    let seen = std.num.max(a.cols.len(), 1).to_i64()
+    let all = std.num.max(a.b.sheets[a.b.active].width().to_i64() + 10, a.left.to_i64() + seen + 5)
+    let n = std.num.max(track * seen / all, a.p.px(24))
+    (a.gx + (track - n) * a.left.to_i64() / std.num.max(all - seen, 1), n)
+}
+
+/// 1234567 as 1,234,567.
+fn commas(n: u64) -> str { numfmt.format(n.to_f64(), "#,##0").text }
+
+fn App.status(mut a: App, w: i64, h: i64) {
+    let sh = a.b.active
+    let y = h - 5
+    a.p.rect(0, h - 18, w, 18, BACK)
+    let left = if a.editing { "Edit" } else { "Ready" }
+    if a.b.sheets[sh].file.len() > 0 && !a.b.sheets[sh].file[0].done() {
+        let f: view csv.File = a.b.sheets[sh].file[0]
+        left = "Reading ${(f.at * 100 / std.num.max(f.size, 1))}%"
+    }
+    if a.later != .None { left = if a.later == .Save { "Saving…" } else { "Opening…" } }
+    else if a.hunt is .Some(q) { left = "Searching… ${commas(q.left)} rows left. Esc stops." }
+    else if a.b.sheets[sh].shape.shown is .Some(v) {
+        let head: u64 = if a.b.sheets[sh].shape.filter is .Some(f) { f.r0 + 1 } else { 0 }
+        left = "${commas(v.len().saturating_sub(head))} of ${commas(a.b.sheets[sh].rows().saturating_sub(head))} records found"
+    }
+    let _ = a.p.text(10, y, left, 12.0, 0, 0x505050)
+    let x = w - 116
+    if a.p.hit(x, h - 17, 18, 16, Act { c: .ZoomOut }) { a.p.round(x, h - 17, 18, 16, 3, HOVER) }
+    a.p.centered(x, y, 18, "−", 13.0, 0, INK)
+    if a.p.hit(x + 20, h - 17, 44, 16, Act { c: .ZoomSet, n: 100 }) { a.p.round(x + 20, h - 17, 44, 16, 3, HOVER) }
+    a.p.centered(x + 20, y, 44, "${a.zoom}%", 12.0, 0, INK)
+    if a.p.hit(x + 66, h - 17, 18, 16, Act { c: .ZoomIn }) { a.p.round(x + 66, h - 17, 18, 16, 3, HOVER) }
+    a.p.centered(x + 66, y, 18, "+", 13.0, 0, INK)
+    if a.totals is .Some(t) {
+        if t.count < 2 { return }
+        let s = "Count: ${commas(t.count)}"
+        if t.nums > 0 {
+            let f = a.b.fmts[a.look().fmt.to_u64()].clone()
+            let code = if f == "General" || f == "@" { "" } else { f }
+            let show = [t.sum / t.nums.to_f64(), t.lo, t.hi, t.sum]
+            let v: Vec<str> = []
+            for q in show { let t: str = if code.len > 0 { numfmt.format(q, code).text } else { numfmt.general(q, 11) }; v.push(move t) }
+            s = "Average: ${v[0]}      Count: ${commas(t.count)}      Min: ${v[1]}      Max: ${v[2]}      Sum: ${v[3]}"
+        }
+        if !t.done { s = "$s …" }
+        let n = a.p.wide(s, 12.0, 0)
+        let _ = a.p.text(x - n - 24, y, s, 12.0, 0, 0x303030)
+    }
+}

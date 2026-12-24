@@ -1,0 +1,97 @@
+/// One line of text being typed: the caret, a selection and the usual keys.
+namespace ui
+
+pub struct Line { s: str = "", at: u64 = 0, mark: u64 = 0 }
+
+pub fn Line.set(mut l: Line, s: str) { l.s = s.clone(); l.at = s.len; l.mark = s.len }
+pub fn Line.all(mut l: Line) { l.mark = 0; l.at = l.s.len }
+pub fn Line.lo(l: Line) -> u64 { std.num.min(l.at, l.mark) }
+pub fn Line.hi(l: Line) -> u64 { std.num.max(l.at, l.mark) }
+pub fn Line.picked(l: Line) -> str { l.s[l.lo()..l.hi()].clone() }
+
+/// The character boundary before or after a place.
+pub fn before(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 { i -= 1; if s.byte(i) & 0xc0 != 0x80 { break } }
+    i
+}
+pub fn after(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len { i += 1; if i == s.len || s.byte(i) & 0xc0 != 0x80 { break } }
+    i
+}
+
+@inline fn in_word(c: u8) -> bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128 }
+
+fn word_left(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && !in_word(s.byte(i - 1)) { i -= 1 }
+    while i > 0 && in_word(s.byte(i - 1)) { i -= 1 }
+    i
+}
+fn word_right(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len && in_word(s.byte(i)) { i += 1 }
+    while i < s.len && !in_word(s.byte(i)) { i += 1 }
+    i
+}
+
+/// Puts text in place of the selection.
+pub fn Line.insert(mut l: Line, t: str) {
+    let lo = l.lo()
+    l.s = "${l.s[0..lo]}$t${l.s[l.hi()..l.s.len]}"
+    l.at = lo + t.len
+    l.mark = l.at
+}
+
+/// Selects the word around a place.
+pub fn Line.word(mut l: Line, at: u64) {
+    l.mark = at
+    while l.mark > 0 && in_word(l.s.byte(l.mark - 1)) { l.mark -= 1 }
+    l.at = at
+    while l.at < l.s.len && in_word(l.s.byte(l.at)) { l.at += 1 }
+}
+
+/// Handles an editing key; false when the key means something else.
+pub fn Line.key(mut l: Line, sym: u32, ch: u32, m: x11.Mods) -> bool {
+    let to = l.at
+    match sym {
+        0xff51 => { to = if m.ctrl { word_left(l.s, l.at) } else if l.at != l.mark && !m.shift { l.lo() } else { before(l.s, l.at) } }
+        0xff53 => { to = if m.ctrl { word_right(l.s, l.at) } else if l.at != l.mark && !m.shift { l.hi() } else { after(l.s, l.at) } }
+        0xff50 => { to = 0 }
+        0xff57 => { to = l.s.len }
+        0xff08 | 0xffff => {
+            if l.at == l.mark { l.mark = if sym == 0xffff { if m.ctrl { word_right(l.s, l.at) } else { after(l.s, l.at) } } else if m.ctrl { word_left(l.s, l.at) } else { before(l.s, l.at) } }
+            l.insert("")
+            return true
+        }
+        _ => {
+            if m.ctrl && !m.alt && (sym == 97 || sym == 65) { l.all(); return true }
+            if ch < 32 || ch == 127 || m.ctrl || m.alt { return false }
+            let c: Vec<u8> = []
+            xml.push_char(mut c, ch)
+            l.insert(std.text.from_utf8_lossy(c))
+            return true
+        }
+    }
+    l.at = to
+    if !m.shift { l.mark = to }
+    true
+}
+
+test "typing, moving and deleting by character and word" {
+    let no = x11.Mods { shift: false, ctrl: false, alt: false }
+    let l = Line {}
+    for c in "né x".chars() { assert l.key(0, c, no) }
+    assert l.s == "né x"
+    assert l.key(0xff50, 0, no)
+    assert l.key(0xffff, 0, no)
+    assert l.key(0xffff, 0, no)
+    assert l.s == " x" && l.at == 0
+    l.set("one two")
+    assert l.key(0xff08, 0, x11.Mods { ctrl: true, ..no })
+    assert l.s == "one "
+    l.all()
+    l.insert("z")
+    assert l.s == "z" && !l.key(0xff0d, 13, no)
+}

@@ -1,0 +1,126 @@
+/// Adding, removing, moving and naming sheets. None of these can be undone, so undo starts over.
+namespace calc
+
+/// `to[i]` is the new place of sheet i; 0xffff when it is gone.
+fn book.Book.renumber(mut b: book.Book, to: Vec<u16>) {
+    for i in 0..b.nodes.len() {
+        let n = b.nodes[i]
+        if n.k != K_REF && n.k != K_RANGE { continue }
+        let s = to[n.s.to_u64()]
+        if s != 0xffff { b.nodes[i].s = s; continue }
+        // The ends of a range stay in place for the range node that turns into an error after them.
+        b.nodes[i] = Node { k: K_ERR, a: cell.REF.to_u32(), next: n.next }
+    }
+    for i in 0..b.formulas.len() { let s = to[b.formulas[i].sheet.to_u64()]; if s != 0xffff { b.formulas[i].sheet = s.to_u32() } }
+    b.undo.clear()
+    b.redo.clear()
+    b.epoch += 1
+    b.dirty = true
+}
+
+pub fn book.Book.add_sheet(mut b: book.Book, at: u64) {
+    b.parse_all()
+    let n = b.sheets.len() + 1
+    while b.taken("Sheet$n", 0xffffffff) { n += 1 }
+    b.sheets.push(book.Sheet { name: "Sheet$n" })
+    b.move_sheet(b.sheets.len() - 1, at)
+}
+
+pub fn book.Book.taken(b: book.Book, name: str, but: u64) -> bool {
+    for i in 0..b.sheets.len() { if i != but && std.text.lower(b.sheets[i].name) == std.text.lower(name) { return true } }
+    false
+}
+
+pub fn book.Book.move_sheet(mut b: book.Book, from: u64, at: u64) {
+    b.parse_all()
+    let order: Vec<u64> = []
+    for i in 0..b.sheets.len() { if i != from { order.push(i) } }
+    let to: Vec<u16> = Vec.filled(b.sheets.len(), 0)
+    let next: Vec<u64> = []
+    for i in 0..order.len() + 1 { if i == at { next.push(from) }; if i < order.len() { next.push(order[i]) } }
+    for i in 0..next.len() { to[next[i]] = i.to_u16() }
+    let old: Vec<Option<book.Sheet>> = []
+    while b.sheets.len() > 0 { let s = b.sheets.pop() ?? book.Sheet { name: "" }; old.push(.Some(move s)) }
+    let n = old.len()
+    for i in next { if std.mem.replace(mut old[n - 1 - i], .None) is .Some(s) { b.sheets.push(move s) } }
+    b.renumber(to)
+}
+
+pub fn book.Book.drop_sheet(mut b: book.Book, at: u64) {
+    b.parse_all()
+    let to: Vec<u16> = []
+    for i in 0..b.sheets.len() { to.push(if i == at { 0xffff } else if i > at { (i - 1).to_u16() } else { i.to_u16() }) }
+    b.sheets.try_remove(at)
+    b.renumber(to)
+}
+
+/// A second sheet with the same cells; its formulas read the copy.
+pub fn book.Book.copy_sheet(mut b: book.Book, at: u64) {
+    b.parse_all()
+    let s = b.sheets[at].clone()
+    let n: u64 = 2
+    while b.taken("${s.name} ($n)", 0xffffffff) { n += 1 }
+    s.name = "${s.name} ($n)"
+    let sh = b.sheets.len()
+    b.sheets.push(s)
+    for c in 0..b.sheets[sh].cols.len() { for r in 0..b.sheets[sh].cols[c].len() {
+        let v = b.sheets[sh].cols[c][r]
+        if cell.kind(v) == cell.CALC { let f = b.copy_formula(cell.payload(v), sh, 0, 0); b.sheets[sh].cols[c][r] = cell.calc(f) }
+    } }
+    b.move_sheet(sh, at + 1)
+}
+
+/// References into cells that moved by dr, dc (and maybe to another sheet) go with them.
+pub fn book.Book.move_refs(mut b: book.Book, sh: u64, z: book.Area, to: u64, dr: i64, dc: i64) {
+    b.parse_all()
+    let i: u64 = 0
+    while i < b.nodes.len() {
+        let x = b.nodes[i]
+        let range = x.k == K_REF && i + 2 < b.nodes.len() && b.nodes[i + 2].k == K_RANGE && b.nodes[i + 2].a.to_u64() == i
+        if x.k == K_REF && x.s.to_u64() == sh && x.a != WHOLE && x.b != WHOLE {
+            let n: u64 = if range { 2 } else { 1 }
+            let all = true
+            for k in i..i + n { if !z.has(b.nodes[k].a.to_u64(), b.nodes[k].b.to_u64()) { all = false } }
+            if all {
+                for k in i..i + n {
+                    let y = b.nodes[k]
+                    save_node(mut b, k, Node { a: (y.a.to_i64() + dr).to_u32(), b: (y.b.to_i64() + dc).to_u32(), s: to.to_u16(), ..y })
+                }
+                if range { let y = b.nodes[i + 2]; save_node(mut b, i + 2, Node { s: to.to_u16(), ..y }) }
+            }
+        }
+        i += if range { 3 } else { 1 }
+    }
+}
+
+/// Empty when the name can be used, else what is wrong with it.
+pub fn book.Book.name_problem(b: book.Book, name: str, sh: u64) -> str {
+    let n: u64 = 0
+    for _ in name.chars() { n += 1 }
+    if n == 0 { return "A sheet needs a name." }
+    if n > 31 { return "A sheet name can have at most 31 characters." }
+    for c in name.chars() { if c == 91 || c == 93 || c == 58 || c == 42 || c == 63 || c == 47 || c == 92 { return "A sheet name cannot contain [ ] : * ? / \\" } }
+    if name.byte(0) == 39 || name.byte(name.len - 1) == 39 { return "A sheet name cannot start or end with an apostrophe." }
+    if b.taken(name, sh) { return "Another sheet already has this name." }
+    ""
+}
+
+test "references follow sheets that move and break when one goes" {
+    provide { std.Unsafe, os.C } {
+        let b = book.fresh()
+        b.add_sheet(1)
+        b.add_sheet(2)
+        assert b.enter(1, 0, 0, "7")
+        assert b.enter(0, 0, 0, "=Sheet2!A1*2+SUM(Sheet2!A1:A3)")
+        assert b.enter(0, 1, 0, "=A1+1")
+        b.move_sheet(1, 2)
+        assert b.sheets[2].name == "Sheet2"
+        assert b.source(0, 0, 0) == "=Sheet2!A1*2+SUM(Sheet2!A1:A3)"
+        assert b.show(0, 1, 0).text == "22"
+        b.copy_sheet(0)
+        assert b.sheets[1].name == "Sheet1 (2)" && b.source(1, 1, 0) == "=A1+1"
+        b.drop_sheet(3)
+        assert b.source(0, 0, 0) == "=#REF!*2+SUM(#REF!)"
+        assert b.name_problem("a/b", 0).len > 0 && b.name_problem("Total", 0).len == 0
+    }
+}

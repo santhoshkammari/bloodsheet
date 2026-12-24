@@ -1,0 +1,260 @@
+/// Files and boxes: opening, saving, and answering what a box asks.
+namespace ui
+
+/// Goes on at once, or asks about unsaved changes first.
+pub fn App.guard(mut a: App, c: Cmd) -> bool {
+    if !a.b.dirty { return true }
+    a.note = "\"${a.name}\" has changes that are not saved yet."
+    a.ask = c
+    a.dlg = .Ok
+    false
+}
+
+pub fn App.go_on(mut a: App, c: Cmd) needs { std.sys.Fs } {
+    a.then = .None
+    match c {
+        .Quit => a.quit = true
+        .New => { a.path = ""; a.name = "Book1"; a.take(book.fresh()) }
+        .Open => if a.want.len > 0 { a.later = .Open } else { a.ask_file(.Open) }
+        _ => {}
+    }
+}
+
+/// Shows a workbook in place of the one before.
+fn App.take(mut a: App, move b: book.Book) {
+    let now = a.b.now
+    a.b = move b
+    a.b.now = now
+    a.b.dirty = false
+    a.fonts.clear()
+    a.clip = .None
+    a.brush_at = .None
+    a.totals = .None
+    a.hunt = .None
+    a.warned = false
+    a.tab_first = 0
+    a.top = 0
+    a.left = 0
+    if a.b.sheets[a.b.active].hidden { for i in 0..a.b.sheets.len() { if !a.b.sheets[i].hidden { a.b.active = i; break } } }
+    a.layout()
+    a.go(0, 0)
+}
+
+fn folder(path: str) -> str { let n = files.leaf(path).len; if path.len > n + 1 { path[0..path.len - n - 1].clone() } else { "/" } }
+
+/// Opens a file. The old workbook stays when it cannot be read.
+pub fn App.open(mut a: App, path0: str) needs { os.C, std.sys.Fs } {
+    let path = std.sys.Fs.resolve(path0) catch { _ => path0.clone() }
+    a.want = ""
+    let b = files.open(path) catch { xlsx.Broken { why } => { a.tell(why); return } }
+    a.name = files.leaf(path).clone()
+    a.dir = folder(path)
+    a.path = move path
+    a.take(move b)
+}
+
+fn App.tell(mut a: App, s: str) { a.note = s.clone(); a.ask = .None; a.dlg = .Ok }
+
+pub fn App.save(mut a: App) {
+    let e = files.ext(a.path)
+    if e != "xlsx" && e != "csv" && e != "tsv" && e != "txt" && e != "tab" { a.ask_later(); return }
+    a.save_to(a.path.clone())
+}
+/// The save box needs the folder's list, which the caller of `run` can read.
+fn App.ask_later(mut a: App) { a.then_name = true }
+
+/// What saving would leave out, once per file.
+fn App.leaves_out(a: App, path: str) -> str {
+    if files.ext(path) == "xlsx" {
+        if a.b.lost.len() == 0 || path != a.path { return "" }
+        let s = "This file has parts that Bloodsheet does not keep:"
+        for i in 0..std.num.min(a.b.lost.len(), 6) { s = "$s${if i > 0 { "," } else { "" }} ${a.b.lost[i]}" }
+        return "$s. Saving over it removes them."
+    }
+    if a.b.sheets.len() > 1 { return "A .${files.ext(path)} file holds one sheet. Only \"${a.b.sheets[a.b.active].name}\" is saved, without formatting and formulas." }
+    if a.b.looks.len() > 2 || a.b.formulas.len() > 0 { return "A .${files.ext(path)} file keeps only the values, not the formatting and formulas." }
+    ""
+}
+
+fn App.save_to(mut a: App, path: str) {
+    a.want = path.clone()
+    let s = a.leaves_out(path)
+    if s.len > 0 && !a.warned { a.note = s; a.ask = .Save; a.dlg = .Ok; return }
+    a.later = .Save
+}
+
+/// The slow part of opening and saving, once the window shows that it is under way.
+pub fn App.do_later(mut a: App) needs { os.C, std.sys.Fs } {
+    let c = a.later
+    a.later = .None
+    let path = std.mem.take(mut a.want)
+    if c == .Open { a.open(path); return }
+    files.save(mut a.b, path) catch { xlsx.Broken { why } => { a.then = .None; a.tell(why); return } }
+    a.name = files.leaf(path).clone()
+    a.dir = folder(path)
+    a.path = move path
+    a.b.dirty = false
+    a.warned = true
+    a.say("Saved.")
+    let next = a.then
+    if next != .None { a.go_on(next) }
+}
+
+pub fn App.ask_name(mut a: App) needs { std.sys.Fs } {
+    a.ask_file(.SaveAs)
+    let n = a.name.clone()
+    let e = files.ext(n)
+    if e.len == 0 { n = "$n.xlsx" } else if e != "xlsx" && e != "csv" && e != "tsv" { n = "${n[0..n.len - e.len]}xlsx" }
+    a.lines[PATH].set(n)
+    a.lines[PATH].mark = 0
+    a.lines[PATH].at = n.len - files.ext(n).len - 1
+}
+
+fn App.ask_file(mut a: App, c: Cmd) needs { std.sys.Fs } {
+    if a.dir.len == 0 { a.dir = a.home.clone() }
+    a.lines[PATH].set("")
+    a.focus = PATH
+    a.dlg = c
+    a.read_dir()
+}
+
+fn App.read_dir(mut a: App) needs { std.sys.Fs } {
+    a.list.clear()
+    a.list_at = 0
+    a.list_pick = 0xffffffff
+    let v: Vec<(u8, str, str)> = []
+    for e in std.sys.Fs.list(a.dir) catch { _ => { a.say("This folder cannot be read."); return } } {
+        if e.hidden { continue }
+        let dir = e.kind is .Dir
+        if e.kind is .Symlink { dir = try { std.sys.Fs.stat("${a.dir}/${e.name}")?.kind is .Dir } catch { _ => false } }
+        let own = files.ext(e.name)
+        let known = dir
+        for x in files.OPENS { if own == x { known = true } }
+        if known { v.push((if dir { 0 } else { 1 }, std.text.lower(e.name), e.name.clone())) }
+    }
+    v.sort_by { x, y => if x.0 == y.0 { x.1.cmp(y.1) } else { x.0.cmp(y.0) } }
+    for e in v { a.list.push(Entry { name: e.2.clone(), dir: e.0 == 0 }) }
+}
+
+fn App.enter_dir(mut a: App, dir: str) needs { std.sys.Fs } {
+    a.dir = dir.clone()
+    a.read_dir()
+    if a.dlg == .Open { a.lines[PATH].set("") }
+}
+
+/// A typed name as a whole path.
+fn App.full(a: App, s: str) -> str {
+    if s.starts_with("~/") { "${a.home}${s[1..s.len]}" } else if s.starts_with("/") { s.clone() } else if a.dir == "/" { "/$s" } else { "${a.dir}/$s" }
+}
+
+/// What the buttons of an open box do. False when the box has nothing to do with it.
+fn App.box_run(mut a: App, act: Act) -> bool needs { os.C, std.sys.Fs } {
+    let c = act.c
+    let box = a.dlg
+    if box == .Find {
+        if c != .Cancel { return false }
+        if a.hunt is .Some(_) { a.stop_hunt() }
+        a.dlg = .None
+        a.focus = GRID
+        return true
+    }
+    if c == .Cancel {
+        a.dlg = .None
+        a.then = .None
+        a.want = ""
+        a.focus = if a.editing { EDIT } else { GRID }
+        return true
+    }
+    if box == .Ok {
+        let ask = a.ask
+        if c != .Ok && c != .No && c != .Else { return true }
+        a.dlg = .None
+        a.focus = GRID
+        match ask {
+            .None => a.focus = if a.editing { EDIT } else { GRID }
+            .Save => if c == .Else { a.want = ""; a.ask_name(); a.lines[PATH].set("${std.text.trim(a.name[0..a.name.len - files.ext(a.name).len])}xlsx") } else { a.warned = true; a.later = .Save }
+            .SaveAs => { let p = a.want.clone(); a.save_to(p) }
+            .DeleteSheet => a.drop_sheet()
+            _ => if c == .No { a.go_on(ask) } else { a.then = ask; a.save() }
+        }
+        return true
+    }
+    if box == .RowHeight || box == .ColWidth {
+        if c != .Ok { return true }
+        let n = calc.parse_number(a.lines[PATH].s) ?? -1.0
+        let most = if box == .RowHeight { 546.0 } else { 255.0 }
+        if n < 0.0 || n > most { a.say("Type a number from 0 to ${most.to_i64()}."); return true }
+        a.dlg = .None
+        a.focus = GRID
+        let px = if box == .RowHeight || n == 0.0 { n.round().to_i64() } else if n < 1.0 { (n * 12.0).round().to_i64() } else { (n * 7.0 + 5.0).round().to_i64() }
+        a.sizes(box == .RowHeight, .Some(px.to_u16()), false)
+        return true
+    }
+    if box != .Open && box != .SaveAs { return true }
+    match c {
+        .Up => { let d = folder(a.dir); a.enter_dir(d) }
+        .ItemAt => {
+            a.list_pick = act.n
+            let name = a.list[act.n].name.clone()
+            if a.list[act.n].dir { if a.twice || box == .SaveAs { a.enter_dir(a.full(name)) }; return true }
+            if box == .SaveAs { a.lines[PATH].set(name) }
+            if a.twice { a.box_ok() }
+        }
+        .Ext => {
+            let s = std.text.trim(a.lines[PATH].s).clone()
+            let e = files.ext(s)
+            if e.len > 0 { s = s[0..s.len - e.len - 1].clone() }
+            a.lines[PATH].set("$s.${["xlsx", "csv", "tsv"][act.n]}")
+        }
+        .Ok => a.box_ok()
+        _ => {}
+    }
+    true
+}
+
+fn App.box_ok(mut a: App) needs { os.C, std.sys.Fs } {
+    let s = std.text.trim(a.lines[PATH].s).clone()
+    let opening = a.dlg == .Open
+    if opening && !s.contains("/") {
+        let v = a.shown_list()
+        let pick = if v.contains(a.list_pick) { a.list_pick } else if v.len() > 0 { v[0] } else { 0xffffffff }
+        for i in v { if a.list[i].name == s { pick = i } }
+        if s.len == 0 && a.list_pick == 0xffffffff { return }
+        if pick == 0xffffffff { a.say("There is no file like \"$s\" here."); return }
+        s = a.list[pick].name.clone()
+    }
+    if s.len == 0 { return }
+    let path = a.full(s)
+    let dir = try { std.sys.Fs.stat(path)?.kind is .Dir } catch { _ => false }
+    if dir { a.enter_dir(path); a.lines[PATH].set(""); return }
+    if opening {
+        if !(std.sys.Fs.exists(path) ?? false) { a.say("Cannot find ${files.leaf(path)}."); return }
+        a.want = path
+        a.later = .Open
+    } else {
+        let e = files.ext(path)
+        if e != "xlsx" && e != "csv" && e != "tsv" && e != "txt" { path = "$path.xlsx" }
+        let there = (std.sys.Fs.exists(path) ?? false) && path != a.path
+        a.warned = false
+        if there {
+            a.want = path.clone()
+            a.note = "\"${files.leaf(path)}\" is already in this folder. Its contents will be replaced."
+            a.ask = .SaveAs
+            a.dlg = .Ok
+            return
+        }
+        a.dlg = .None
+        a.focus = GRID
+        a.save_to(path)
+        return
+    }
+    a.dlg = .None
+    a.focus = GRID
+}
+
+/// The file named on the command line. Small ones are in the first frame.
+pub fn App.start(mut a: App, path: str) needs { os.C, std.sys.Fs } {
+    let size: u64 = try { std.sys.Fs.stat(path)?.len } catch { _ => { a.tell("Cannot find $path."); return } }
+    let e = files.ext(path)
+    if size < 2000000 || e == "csv" || e == "tsv" || e == "tab" || e == "txt" { a.open(path) } else { a.want = path.clone(); a.later = .Open }
+}

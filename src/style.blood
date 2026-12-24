@@ -1,0 +1,150 @@
+/// Changing how cells look.
+namespace book
+
+pub const MAX_ROW: u64 = 1048575
+pub const MAX_COL: u64 = 16383
+
+/// Adds or removes a decimal place in a number format.
+pub fn decimals(code: str, more: bool) -> str {
+    if code.eq_ignore_ascii_case("general") { return if more { "0.0" } else { "0" } }
+    let b: [u8] = code
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len {
+        let c = b[i]
+        if c == 34 || c == 91 {
+            let close: u8 = if c == 34 { 34 } else { 93 }
+            out.push(c)
+            i += 1
+            while i < b.len && b[i] != close { out.push(b[i]); i += 1 }
+            if i < b.len { out.push(close); i += 1 }
+            continue
+        }
+        if c == 92 || c == 95 || c == 42 { out.push(c); i += 1; if i < b.len { out.push(b[i]); i += 1 }; continue }
+        if c != 48 && c != 35 { out.push(c); i += 1; continue }
+        let from = i
+        while i < b.len && (b[i] == 48 || b[i] == 35 || b[i] == 44) { i += 1 }
+        out.push_bytes(b[from..i])
+        let places = i
+        if i < b.len && b[i] == 46 { i += 1; while i < b.len && (b[i] == 48 || b[i] == 35) { i += 1 } }
+        let n = if i > places { i - places - 1 } else { 0 }
+        let want = if more { std.num.min(n + 1, 30) } else if n > 0 { n - 1 } else { 0 }
+        if want > 0 { out.push(46); for _ in 0..want { out.push(48) } }
+        // An exponent keeps its digits.
+        if i < b.len && (b[i] == 69 || b[i] == 101) { while i < b.len && b[i] != 59 { out.push(b[i]); i += 1 } }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// One change to a look. `side` says which edges of the area a cell is on: 1 top, 2 right, 4 bottom, 8 left.
+fn Book.changed(mut b: Book, l0: Look, ch: ui.Act, on: bool, side: u8) -> Look {
+    let l = l0
+    let flag: u8 = match ch.c { .Bold => BOLD, .Italic => ITALIC, .Under => UNDER, .Strike => STRIKE, .Wrap => WRAP, _ => 0 }
+    if flag != 0 { l.flags = if on { l.flags | flag } else { l.flags & (255 - flag) }; return l }
+    match ch.c {
+        .SetFont => l.font = ch.n.to_u16()
+        .SetSize => l.size = ch.n.to_u16()
+        .SetColor => l.color = ch.n.to_u32()
+        .SetFill => l.fill = ch.n.to_u32()
+        .SetFmt => l.fmt = ch.n.to_u32()
+        .MoreDec => { let c = decimals(b.fmts[l.fmt.to_u64()], true); l.fmt = b.fmt_id(c) }
+        .LessDec => { let c = decimals(b.fmts[l.fmt.to_u64()], false); l.fmt = b.fmt_id(c) }
+        .Left => { l.halign = if on { 1 } else { 0 }; if !on { l.indent = 0 } }
+        .Center => { l.halign = if on { 2 } else { 0 }; l.indent = 0 }
+        .Right => l.halign = if on { 3 } else { 0 }
+        .Top => l.valign = 1
+        .Middle => l.valign = 2
+        .Bottom => l.valign = 0
+        .Indent => { l.indent = std.num.min(l.indent + 1, 15); if l.halign != 3 { l.halign = 1 } }
+        .Outdent => l.indent = if l.indent > 0 { l.indent - 1 } else { 0 }
+        .ClearLooks => l = Look {}
+        .SetBorder => {
+            let n = ch.n
+            let w: u8 = if n == 3 { 2 } else { 1 }
+            if n == 0 { l.top = 0; l.right = 0; l.bottom = 0; l.left = 0 }
+            if n == 1 { l.top = 1; l.right = 1; l.bottom = 1; l.left = 1 }
+            let box = n == 2 || n == 3
+            if (box || n == 5) && side & 1 != 0 { l.top = w }
+            if (box || n == 7) && side & 2 != 0 { l.right = w }
+            if (box || n == 4) && side & 4 != 0 { l.bottom = w }
+            if (box || n == 6) && side & 8 != 0 { l.left = w }
+        }
+        _ => {}
+    }
+    l
+}
+
+/// Changes an area; whole columns and rows keep the change for cells that do not exist yet.
+pub fn Book.restyle(mut b: Book, sh: u64, a: Area, ch: ui.Act, on: bool) {
+    let cols = a.r0 == 0 && a.r1 >= MAX_ROW
+    let rows = !cols && a.c0 == 0 && a.c1 >= MAX_COL
+    let seen: Map<u32, u16> = Map.new()
+    if cols || rows {
+        b.keep_shape(sh)
+        let from = if cols { a.c0 } else { a.r0 }
+        let to = if cols { std.num.min(a.c1, MAX_COL) } else { a.r1 }
+        for i in from..to + 1 {
+            let p = if cols { b.sheets[sh].col(i) } else { b.sheets[sh].row(i) }
+            let side: u8 = (if cols { 1 } else { 8 }) | (if i == from { if cols { 8 } else { 1 } } else { 0 }) | (if i == to { if cols { 2 } else { 4 } } else { 0 })
+            let old = (if cols { b.sheets[sh].shape.col_looks.lookup(p.to_u32()) } else { b.sheets[sh].shape.row_looks.lookup(p.to_u32()) }) ?? 0
+            let l = b.changed(b.looks[old.to_u64()], ch, on, side)
+            let id = b.look_id(l)
+            if cols { b.sheets[sh].shape.col_looks.insert(p.to_u32(), id) } else { b.sheets[sh].shape.row_looks.insert(p.to_u32(), id) }
+            // Cells with a look of their own, and crossings with a styled row or column.
+            if cols {
+                let n = if p < b.sheets[sh].looks.len() { b.sheets[sh].looks[p].len() } else { 0 }
+                for r in 0..n { let o = b.sheets[sh].own_look(r, p); if o != 0 { b.relook(sh, r, p, o, ch, on, side, mut seen) } }
+                let cross: Vec<(u32, u16)> = []
+                for k in b.sheets[sh].shape.row_looks.keys_view() { cross.push((k, b.sheets[sh].shape.row_looks.lookup(k) ?? 0)) }
+                for e in cross { if b.sheets[sh].own_look(e.0.to_u64(), p) == 0 { b.relook(sh, e.0.to_u64(), p, e.1, ch, on, side, mut seen) } }
+            } else {
+                for c in 0..b.sheets[sh].looks.len() { let o = b.sheets[sh].own_look(p, c); if o != 0 { b.relook(sh, p, c, o, ch, on, side, mut seen) } }
+                let cross: Vec<(u32, u16)> = []
+                for k in b.sheets[sh].shape.col_looks.keys_view() { cross.push((k, b.sheets[sh].shape.col_looks.lookup(k) ?? 0)) }
+                for e in cross { if b.sheets[sh].own_look(p, e.0.to_u64()) == 0 { b.relook(sh, p, e.0.to_u64(), e.1, ch, on, side, mut seen) } }
+            }
+        }
+        return
+    }
+    for r in a.r0..a.r1 + 1 { for c in a.c0..a.c1 + 1 {
+        let side: u8 = (if r == a.r0 { 1 } else { 0 }) | (if c == a.c1 { 2 } else { 0 }) | (if r == a.r1 { 4 } else { 0 }) | (if c == a.c0 { 8 } else { 0 })
+        let old = b.sheets[sh].look(r, c)
+        let id = b.new_look(old, ch, on, side, mut seen)
+        b.put_look(sh, r, c, id)
+    } }
+}
+
+fn Book.new_look(mut b: Book, old: u16, ch: ui.Act, on: bool, side: u8, mut seen: Map<u32, u16>) -> u16 {
+    let k = old.to_u32() << 8 | side.to_u32()
+    if seen.lookup(k) is .Some(i) { return i }
+    let l = b.changed(b.looks[old.to_u64()], ch, on, side)
+    let id = b.look_id(l)
+    seen.insert(k, id)
+    id
+}
+
+fn Book.relook(mut b: Book, sh: u64, pr: u64, pc: u64, old: u16, ch: ui.Act, on: bool, side: u8, mut seen: Map<u32, u16>) {
+    let id = b.new_look(old, ch, on, side, mut seen)
+    b.log(sh, pr, pc)
+    b.sheets[sh].store_look(pr, pc, id)
+}
+
+test "decimal places come and go" {
+    assert decimals("General", true) == "0.0"
+    assert decimals("0.00%", false) == "0.0%"
+    assert decimals("0.0", false) == "0"
+    assert decimals("$#,##0.00", true) == "$#,##0.000"
+    assert decimals("$#,##0;[Red]-$#,##0", true) == "$#,##0.0;[Red]-$#,##0.0"
+    assert decimals("0.00E+00", true) == "0.000E+00"
+}
+
+test "a styled column keeps its look for new cells and undoes" {
+    let b = fresh()
+    b.begin(0, Area { r0: 0, c0: 1, r1: MAX_ROW, c1: 1 })
+    b.restyle(0, Area { r0: 0, c0: 1, r1: MAX_ROW, c1: 1 }, ui.Act { c: .Bold }, true)
+    b.finish()
+    assert b.looks[b.sheets[0].look(500, 1).to_u64()].flags == BOLD
+    assert b.sheets[0].look(500, 2) == 0
+    let _ = b.undo_step()
+    assert b.sheets[0].look(500, 1) == 0
+}

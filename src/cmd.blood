@@ -1,0 +1,161 @@
+/// Everything the app can be told to do, with its name, shortcut and icon.
+namespace ui
+
+@derive(Copy, Eq)
+pub enum Cmd {
+    None, New, Open, Save, SaveAs, Quit
+    Undo, Redo, Cut, Copy, Paste, PasteValues, PasteLooks, PasteMenu, Painter
+    FontMenu, SetFont, SizeMenu, SetSize, Bigger, Smaller, Bold, Italic, Under, Strike
+    BorderMenu, SetBorder, FillMenu, SetFill, ColorMenu, SetColor
+    Left, Center, Right, Top, Middle, Bottom, AlignMenu, Wrap, Merge, Indent, Outdent
+    FmtMenu, SetFmt, Currency, Percent, Comma, MoreDec, LessDec
+    InsertMenu, InsertRows, InsertCols, InsertSheet, DeleteMenu, DeleteRows, DeleteCols, DeleteSheet
+    FormatMenu, RowHeight, ColWidth, FitCols, FitRows, HideRows, ShowRows, HideCols, ShowCols, RenameSheet, CopySheet, SheetLeft, SheetRight, HideSheet, ShowSheets
+    Sum, SumMenu, FillDown, FillRight, ClearMenu, ClearAll, ClearLooks, ClearCells
+    SortMenu, SortUp, SortDown, Filter, Unfilter, Find, Replace, FindMenu, GoTo, SelectAll
+    Gridlines, FreezeMenu, Freeze, FreezeRow, FreezeCol, Unfreeze, ZoomIn, ZoomOut, ZoomSet
+    FuncMenu, Func, Help
+    // Parts of the window that are not commands by name.
+    Ribbon, FileMenu, Home, Insert, Formulas, Data, View, Rows, Cols, ToSheet, SheetMenu, SheetList, Commit, Cancel, Search, Field, CellMenu
+    FilterMenu, FilterSort, FilterItem, FilterAll, FilterOk, FilterClear
+    Entry, Up, Ok, No, Else, Next, Prev, Swap, SwapAll, Case, Whole, Stay, Suggest, BarTall, ItemAt, Ext, Expand
+}
+
+/// The ribbon tabs as numbers, for the buttons that switch between them.
+pub fn Cmd.at(c: Cmd) -> u64 { match c { .Insert => 1, .Formulas => 2, .Data => 3, .View => 4, _ => 0 } }
+
+@derive(Copy, Eq)
+pub struct Act { c: Cmd, n: u64 = 0 }
+
+pub struct Info { c: Cmd, name: str, keys: str, icon: u16 = 0xffff }
+
+/// The commands the search box offers, and where tooltips and menus get their words.
+pub fn infos() -> Vec<Info> {
+    [
+        Info { c: .New, name: "New workbook", keys: "Ctrl+N", icon: I_NEW }
+        Info { c: .Open, name: "Open", keys: "Ctrl+O", icon: I_OPEN }
+        Info { c: .Save, name: "Save", keys: "Ctrl+S", icon: I_SAVE }
+        Info { c: .SaveAs, name: "Save as", keys: "Ctrl+Shift+S", icon: I_SAVE }
+        Info { c: .Quit, name: "Close", keys: "Ctrl+Q", icon: I_CLOSE }
+        Info { c: .Undo, name: "Undo", keys: "Ctrl+Z", icon: I_UNDO }
+        Info { c: .Redo, name: "Redo", keys: "Ctrl+Y", icon: I_REDO }
+        Info { c: .Cut, name: "Cut", keys: "Ctrl+X", icon: I_CUT }
+        Info { c: .Copy, name: "Copy", keys: "Ctrl+C", icon: I_COPY }
+        Info { c: .Paste, name: "Paste", keys: "Ctrl+V", icon: I_PASTE }
+        Info { c: .PasteValues, name: "Paste values only", keys: "Ctrl+Shift+V", icon: I_PASTE }
+        Info { c: .PasteLooks, name: "Paste formatting only", keys: "", icon: I_BRUSH }
+        Info { c: .Painter, name: "Format painter", keys: "", icon: I_BRUSH }
+        Info { c: .Bigger, name: "Increase font size", keys: "Ctrl+Shift+>" }
+        Info { c: .Smaller, name: "Decrease font size", keys: "Ctrl+Shift+<" }
+        Info { c: .Bold, name: "Bold", keys: "Ctrl+B" }
+        Info { c: .Italic, name: "Italic", keys: "Ctrl+I" }
+        Info { c: .Under, name: "Underline", keys: "Ctrl+U" }
+        Info { c: .Strike, name: "Strikethrough", keys: "Ctrl+5" }
+        Info { c: .Left, name: "Align left", keys: "", icon: I_LEFT }
+        Info { c: .Center, name: "Center", keys: "Ctrl+E", icon: I_CENTER }
+        Info { c: .Right, name: "Align right", keys: "", icon: I_RIGHT }
+        Info { c: .Top, name: "Top align", keys: "", icon: I_TOP }
+        Info { c: .Middle, name: "Middle align", keys: "", icon: I_MIDDLE }
+        Info { c: .Bottom, name: "Bottom align", keys: "", icon: I_BOTTOM }
+        Info { c: .Indent, name: "Increase indent", keys: "", icon: I_INDENT }
+        Info { c: .Outdent, name: "Decrease indent", keys: "", icon: I_OUTDENT }
+        Info { c: .Wrap, name: "Wrap text", keys: "", icon: I_WRAP }
+        Info { c: .Merge, name: "Merge and center", keys: "", icon: I_MERGE }
+        Info { c: .Currency, name: "Currency format", keys: "Ctrl+Shift+$" }
+        Info { c: .Percent, name: "Percent format", keys: "Ctrl+Shift+%" }
+        Info { c: .Comma, name: "Comma format", keys: "Ctrl+Shift+!" }
+        Info { c: .MoreDec, name: "Increase decimals", keys: "" }
+        Info { c: .LessDec, name: "Decrease decimals", keys: "" }
+        Info { c: .InsertRows, name: "Insert rows", keys: "Ctrl++", icon: I_ROW }
+        Info { c: .InsertCols, name: "Insert columns", keys: "", icon: I_COL }
+        Info { c: .InsertSheet, name: "Insert sheet", keys: "Shift+F11", icon: I_SHEET }
+        Info { c: .DeleteRows, name: "Delete rows", keys: "Ctrl+-", icon: I_DELETE }
+        Info { c: .DeleteCols, name: "Delete columns", keys: "", icon: I_DELETE }
+        Info { c: .DeleteSheet, name: "Delete sheet", keys: "", icon: I_CLOSE }
+        Info { c: .RowHeight, name: "Row height", keys: "", icon: I_ROW }
+        Info { c: .ColWidth, name: "Column width", keys: "", icon: I_COL }
+        Info { c: .FitCols, name: "Autofit column width", keys: "", icon: I_FORMAT }
+        Info { c: .FitRows, name: "Autofit row height", keys: "", icon: I_ROW }
+        Info { c: .HideRows, name: "Hide rows", keys: "Ctrl+9", icon: I_HIDE }
+        Info { c: .ShowRows, name: "Unhide rows", keys: "Ctrl+Shift+(", icon: I_ROW }
+        Info { c: .HideCols, name: "Hide columns", keys: "Ctrl+0", icon: I_HIDE }
+        Info { c: .ShowCols, name: "Unhide columns", keys: "Ctrl+Shift+)", icon: I_COL }
+        Info { c: .RenameSheet, name: "Rename sheet", keys: "" }
+        Info { c: .CopySheet, name: "Duplicate sheet", keys: "", icon: I_COPY }
+        Info { c: .SheetLeft, name: "Move sheet left", keys: "", icon: I_PREV }
+        Info { c: .SheetRight, name: "Move sheet right", keys: "", icon: I_NEXT }
+        Info { c: .HideSheet, name: "Hide sheet", keys: "", icon: I_HIDE }
+        Info { c: .ShowSheets, name: "Unhide all sheets", keys: "", icon: I_SHEET }
+        Info { c: .Sum, name: "AutoSum", keys: "Alt+=", icon: I_SUM }
+        Info { c: .FillDown, name: "Fill down", keys: "Ctrl+D", icon: I_BOTTOM }
+        Info { c: .FillRight, name: "Fill right", keys: "Ctrl+R", icon: I_GOTO }
+        Info { c: .ClearAll, name: "Clear all", keys: "", icon: I_CLEAR }
+        Info { c: .ClearLooks, name: "Clear formats", keys: "", icon: I_BRUSH }
+        Info { c: .ClearCells, name: "Clear contents", keys: "Delete", icon: I_CLEAR }
+        Info { c: .SortUp, name: "Sort ascending", keys: "", icon: I_UP }
+        Info { c: .SortDown, name: "Sort descending", keys: "", icon: I_DOWN }
+        Info { c: .Filter, name: "Filter", keys: "Ctrl+Shift+L", icon: I_FILTER }
+        Info { c: .Unfilter, name: "Clear filter", keys: "", icon: I_FILTERED }
+        Info { c: .Find, name: "Find", keys: "Ctrl+F", icon: I_FIND }
+        Info { c: .Replace, name: "Replace", keys: "Ctrl+H", icon: I_FIND }
+        Info { c: .GoTo, name: "Go to cell", keys: "Ctrl+G", icon: I_GOTO }
+        Info { c: .SelectAll, name: "Select all", keys: "Ctrl+A", icon: I_GRID }
+        Info { c: .Gridlines, name: "Gridlines", keys: "", icon: I_GRID }
+        Info { c: .Freeze, name: "Freeze panes at the active cell", keys: "", icon: I_FREEZE }
+        Info { c: .FreezeRow, name: "Freeze top row", keys: "", icon: I_ROW }
+        Info { c: .FreezeCol, name: "Freeze first column", keys: "", icon: I_COL }
+        Info { c: .Unfreeze, name: "Unfreeze panes", keys: "", icon: I_GRID }
+        Info { c: .ZoomIn, name: "Zoom in", keys: "Ctrl+Alt+=", icon: I_ZOOMIN }
+        Info { c: .ZoomOut, name: "Zoom out", keys: "Ctrl+Alt+-", icon: I_ZOOMOUT }
+        Info { c: .Help, name: "Keyboard shortcuts and about", keys: "F1", icon: I_HELP }
+        Info { c: .FontMenu, name: "Font", keys: "" }
+        Info { c: .SizeMenu, name: "Font size", keys: "" }
+        Info { c: .BorderMenu, name: "Borders", keys: "", icon: I_BORDER }
+        Info { c: .FillMenu, name: "Fill color", keys: "", icon: I_FILL }
+        Info { c: .ColorMenu, name: "Font color", keys: "" }
+        Info { c: .AlignMenu, name: "Alignment", keys: "", icon: I_LEFT }
+        Info { c: .FmtMenu, name: "Number format", keys: "" }
+        Info { c: .InsertMenu, name: "Insert cells", keys: "", icon: I_INSERT }
+        Info { c: .DeleteMenu, name: "Delete cells", keys: "", icon: I_DELETE }
+        Info { c: .FormatMenu, name: "Rows, columns and sheet", keys: "", icon: I_FORMAT }
+        Info { c: .SumMenu, name: "Sum and other totals", keys: "", icon: I_SUM }
+        Info { c: .ClearMenu, name: "Clear", keys: "", icon: I_CLEAR }
+        Info { c: .SortMenu, name: "Sort and filter", keys: "", icon: I_FILTER }
+        Info { c: .FindMenu, name: "Find and select", keys: "", icon: I_FIND }
+        Info { c: .FreezeMenu, name: "Freeze panes", keys: "", icon: I_FREEZE }
+        Info { c: .SheetList, name: "All sheets", keys: "", icon: I_MENU }
+        Info { c: .FuncMenu, name: "Insert function", keys: "Shift+F3" }
+        Info { c: .Commit, name: "Enter", keys: "", icon: I_CHECK }
+        Info { c: .Cancel, name: "Cancel", keys: "Esc", icon: I_CLOSE }
+    ]
+}
+
+/// Number formats of the drop-down: name, code.
+pub const FORMATS: [(str, str); 12] = [
+    ("General", "General"), ("Number", "0.00"), ("Currency", "$#,##0.00"), ("Rupee", "[$₹-4009]#,##0.00")
+    ("Accounting", "_($* #,##0.00_);_($* (#,##0.00);_($* \"-\"??_);_(@_)"), ("Short date", "m/d/yyyy"), ("Long date", "dddd, mmmm d, yyyy")
+    ("Time", "h:mm:ss AM/PM"), ("Percentage", "0.00%"), ("Fraction", "# ?/?"), ("Scientific", "0.00E+00"), ("Text", "@")
+]
+
+pub const FACES: [str; 14] = ["Calibri", "Aptos Narrow", "Arial", "Arial Narrow", "Cambria", "Courier New", "DejaVu Sans", "Georgia", "Liberation Mono", "Open Sans", "Tahoma", "Times New Roman", "Ubuntu", "Verdana"]
+
+/// Functions with their arguments, for the function menu.
+pub const COMMON: [(str, str); 18] = [
+    ("SUM", "Adds numbers"), ("AVERAGE", "Mean of numbers"), ("COUNT", "Counts numbers"), ("COUNTA", "Counts filled cells"), ("MIN", "Smallest number"), ("MAX", "Largest number")
+    ("IF", "One of two values"), ("IFERROR", "A value in place of an error"), ("SUMIF", "Adds cells that match"), ("COUNTIF", "Counts cells that match"), ("VLOOKUP", "Finds a row by its first column"), ("XLOOKUP", "Finds a match in any column")
+    ("INDEX", "Cell at a place in a range"), ("MATCH", "Place of a value in a range"), ("ROUND", "Rounds to decimals"), ("TEXT", "A number as formatted text"), ("TODAY", "Today's date"), ("CONCAT", "Joins text")
+]
+
+pub const SIZES: [u64; 16] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72]
+
+/// Office theme colors, their tints and the standard row.
+pub const PALETTE: [u32; 60] = [
+    0xffffff, 0x000000, 0xe7e6e6, 0x44546a, 0x4472c4, 0xed7d31, 0xa5a5a5, 0xffc000, 0x5b9bd5, 0x70ad47
+    0xf2f2f2, 0x7f7f7f, 0xd0cece, 0xd6dce4, 0xd9e2f3, 0xfbe5d5, 0xededed, 0xfff2cc, 0xdeebf6, 0xe2efd9
+    0xd8d8d8, 0x595959, 0xaeabab, 0xadb9ca, 0xb4c6e7, 0xf7cbac, 0xdbdbdb, 0xfee599, 0xbdd7ee, 0xc5e0b3
+    0xa5a5a5, 0x262626, 0x757070, 0x323f4f, 0x2f5496, 0xc55a11, 0x7b7b7b, 0xbf9000, 0x2e75b5, 0x538135
+    0x7f7f7f, 0x0c0c0c, 0x3a3838, 0x222a35, 0x1f3864, 0x833c0b, 0x525252, 0x7f6000, 0x1e4e79, 0x375623
+    0xc00000, 0xff0000, 0xffc000, 0xffff00, 0x92d050, 0x00b050, 0x00b0f0, 0x0070c0, 0x002060, 0x7030a0
+]
+
+pub const BORDERS: [str; 8] = ["No border", "All borders", "Outside borders", "Thick box border", "Bottom border", "Top border", "Left border", "Right border"]

@@ -1,0 +1,513 @@
+/// What the mouse and the keyboard do.
+namespace ui
+
+/// Keys that are commands anywhere outside the small text fields.
+fn App.shortcut(a: App, sym: u32, m: x11.Mods) -> Act {
+    let k = if sym >= 65 && sym <= 90 { sym + 32 } else if sym == 0xffab { 43 } else if sym == 0xffad { 45 } else { sym }
+    let c: Cmd = if m.ctrl && m.alt { match k { 61 | 43 => .ZoomIn, 45 => .ZoomOut, _ => .None } }
+    else if m.ctrl { match k {
+        110 => .New, 111 => .Open, 115 => if m.shift { .SaveAs } else { .Save }, 113 | 119 => .Quit
+        122 => if m.shift { .Redo } else { .Undo }, 121 => .Redo
+        120 => .Cut, 99 | 0xff63 => .Copy, 118 => if m.shift { .PasteValues } else { .Paste }
+        98 => .Bold, 105 => .Italic, 117 => .Under, 53 => .Strike, 101 => .Center
+        62 => .Bigger, 60 => .Smaller, 36 => .Currency, 37 => .Percent, 33 => .Comma
+        43 | 61 => if a.all_rows() { .InsertCols } else { .InsertRows }
+        45 => if a.all_rows() { .DeleteCols } else { .DeleteRows }
+        57 => .HideRows, 48 => .HideCols, 40 => .ShowRows, 41 => .ShowCols
+        100 => .FillDown, 114 => .FillRight, 102 => .Find, 104 => .Replace, 103 => .GoTo, 97 => .SelectAll
+        108 => if m.shift { .Filter } else { .None }
+        _ => .None
+    } }
+    else if m.alt { match k { 61 => .Sum, 113 => .Search, _ => .None } }
+    else { match k {
+        0xffbe => .Help, 0xffc2 => .GoTo, 0xffff => .ClearCells
+        0xffc0 => if m.shift { .FuncMenu } else { .Next }
+        0xffc8 => if m.shift { .InsertSheet } else { .None }
+        0xff63 => if m.shift { .Paste } else { .None }
+        _ => .None
+    } }
+    Act { c }
+}
+
+/// True when a key only means something inside a text that is being typed.
+fn typing_key(sym: u32, ch: u32, m: x11.Mods) -> bool { !m.ctrl && !m.alt && (ch >= 32 || sym == 0xffff) }
+
+pub fn App.key(mut a: App, sym0: u32, ch: u32, m: x11.Mods) needs { os.C, std.sys.Fs } {
+    // The number pad's keys do what the others do.
+    let sym: u32 = match sym0 { 0xff8d => 0xff0d, 0xff95 => 0xff50, 0xff96 => 0xff51, 0xff97 => 0xff52, 0xff98 => 0xff53, 0xff99 => 0xff54, 0xff9a => 0xff55, 0xff9b => 0xff56, 0xff9c => 0xff57, 0xff9f => 0xffff, _ => sym0 }
+    if sym >= 0xffe1 && sym <= 0xffee { return }
+    a.tip = false
+    a.under_x = 200
+    a.under_y = 98
+    let esc = sym == 0xff1b
+    if esc && a.hunt is .Some(_) { a.stop_hunt(); return }
+    if esc && a.brush_at is .Some(_) { a.brush_at = .None; return }
+    if a.dlg != .None && a.dlg != .Find { a.box_key(sym, ch, m); return }
+    if a.pop.kind != .None && a.pop.kind != .Suggest { if a.pop_key(sym, ch, m) { return } }
+    if a.focus != GRID && a.focus != EDIT { a.field_key(sym, ch, m); return }
+    if esc && !a.editing {
+        if a.dlg == .Find { a.run(Act { c: .Cancel }) }
+        a.clip = .None
+        return
+    }
+    let act = a.shortcut(sym, m)
+    if a.editing {
+        if m.ctrl && sym == 59 { a.lines[EDIT].insert(numfmt.format(a.b.now.floor(), "m/d/yyyy").text); return }
+        if act.c != .None && act.c != .SelectAll && !typing_key(sym, ch, m) { a.run(act); return }
+        a.edit_key(sym, ch, m)
+        return
+    }
+    if act.c != .None { a.run(act); return }
+    let sh = a.b.active
+    match sym {
+        0xff51 => a.move_by(0, -1, m.shift, m.ctrl)
+        0xff52 => a.move_by(-1, 0, m.shift, m.ctrl)
+        0xff53 => a.move_by(0, 1, m.shift, m.ctrl)
+        0xff54 => a.move_by(1, 0, m.shift, m.ctrl)
+        0xff55 | 0xff56 => if m.ctrl { a.other_sheet(sym == 0xff56) } else { a.page(sym == 0xff56, m.shift) }
+        0xff50 | 0xff57 => {
+            let to = (a.r, 0u64)
+            if m.ctrl && sym == 0xff57 { a.b.sheets[sh].finish_reading() }
+            if m.ctrl { to = if sym == 0xff50 { (a.b.sheets[sh].shape.freeze_rows, a.b.sheets[sh].shape.freeze_cols) } else { (a.b.sheets[sh].rows().saturating_sub(1), a.b.sheets[sh].width().saturating_sub(1)) } }
+            else if sym == 0xff57 { to.1 = a.b.sheets[sh].width().saturating_sub(1) }
+            if m.shift { a.select(a.r, a.c, to.0, to.1); a.reveal(to.0, to.1) } else { a.go(to.0, to.1) }
+        }
+        0xff0d => a.walk(true, m.shift)
+        0xff09 | 0xfe20 => a.walk(false, m.shift || sym == 0xfe20)
+        0xffbf => a.edit_cell(false)
+        0xff08 => a.edit("", true, false)
+        32 => {
+            if m.ctrl { a.select(0, a.sel.c0, a.last_row(), a.sel.c1) }
+            else if m.shift { a.select(a.sel.r0, 0, a.sel.r1, book.MAX_COL) }
+            else { a.edit(" ", true, false) }
+        }
+        59 => if m.ctrl { let t = numfmt.format(a.b.now.floor(), "m/d/yyyy").text; a.edit(t, true, false) } else { a.edit(";", true, false) }
+        _ => if ch >= 32 && ch != 127 && !m.ctrl && !m.alt { a.edit("", true, false); a.edit_key(sym, ch, m) }
+    }
+}
+
+fn App.other_sheet(mut a: App, right: bool) {
+    let i = a.b.active
+    loop {
+        if right { if i + 1 >= a.b.sheets.len() { return }; i += 1 } else { if i == 0 { return }; i -= 1 }
+        if !a.b.sheets[i].hidden { break }
+    }
+    a.show_sheet(i)
+    if i < a.tab_first { a.tab_first = i }
+}
+
+fn App.box_key(mut a: App, sym: u32, ch: u32, m: x11.Mods) needs { os.C, std.sys.Fs } {
+    let files_ = a.dlg == .Open || a.dlg == .SaveAs
+    match sym {
+        0xff1b => a.run(Act { c: .Cancel })
+        0xff0d => a.run(Act { c: if a.dlg == .Help { .Cancel } else { .Ok } })
+        0xff52 | 0xff54 => if files_ {
+            let v = a.shown_list()
+            if v.len() == 0 { return }
+            let i: u64 = 0xffffffff
+            for k in 0..v.len() { if v[k] == a.list_pick { i = k } }
+            i = if i == 0xffffffff { 0 } else if sym == 0xff54 { std.num.min(i + 1, v.len() - 1) } else { i.saturating_sub(1) }
+            a.list_pick = v[i]
+            a.list_at = std.num.clamp(a.list_at, (i + 1).saturating_sub(13), i)
+            if a.dlg == .SaveAs && !a.list[v[i]].dir { let n = a.list[v[i]].name.clone(); a.lines[PATH].set(n) }
+        }
+        _ => if a.focus == PATH { a.type_in(PATH, sym, ch, m); if a.dlg == .Open && ch >= 32 && !m.ctrl { a.list_pick = 0xffffffff; a.list_at = 0 } }
+    }
+}
+
+/// Typing in a small field, with its own cut, copy and paste.
+fn App.type_in(mut a: App, i: u64, sym: u32, ch: u32, m: x11.Mods) {
+    a.focus = i
+    if m.ctrl && !m.alt {
+        match sym { 99 | 67 => { a.line_clip(.Copy); return }, 120 | 88 => { a.line_clip(.Cut); return }, 118 | 86 => { a.line_clip(.Paste); return }, _ => {} }
+    }
+    let _ = a.lines[i].key(sym, ch, m)
+}
+
+/// Moving in an open menu. False when the key goes to the search field.
+fn App.pop_key(mut a: App, sym: u32, ch: u32, m: x11.Mods) -> bool needs { os.C, std.sys.Fs } {
+    if sym == 0xff1b { a.shut(); if a.focus == QUERY { a.leave() }; return true }
+    if a.pop.kind == .FilterMenu { if sym == 0xff0d { a.run(Act { c: .FilterOk }) }; return true }
+    let v = a.items(a.pop.kind)
+    if v.len() == 0 { return a.pop.kind != .Search }
+    let none = a.pop.pick >= v.len()
+    match sym {
+        0xff54 => { a.pop.pick = if none { 0 } else { (a.pop.pick + 1) % v.len() }; return true }
+        0xff52 => { a.pop.pick = if none { v.len() - 1 } else { (a.pop.pick + v.len() - 1) % v.len() }; return true }
+        0xff0d => { let i = if none { 0 } else { a.pop.pick }; if !none || a.pop.kind == .Search { a.run(v[i].act) }; return true }
+        _ => {}
+    }
+    if a.pop.kind != .Search { return true }
+    a.type_in(QUERY, sym, ch, m)
+    a.pop.pick = 0
+    a.pop.scroll = 0
+    true
+}
+
+fn App.field_key(mut a: App, sym: u32, ch: u32, m: x11.Mods) needs { os.C, std.sys.Fs } {
+    let f = a.focus
+    if sym == 0xff1b {
+        if f == FIND || f == SWAP { a.run(Act { c: .Cancel }) }
+        else { if f == TAB { let n = a.b.sheets[a.b.active].name.clone(); a.lines[TAB].set(n) }; a.leave() }
+        return
+    }
+    if f == FIND || f == SWAP {
+        if sym == 0xff0d { a.run(Act { c: if f == SWAP { .Swap } else if m.shift { .Prev } else { .Next } }); return }
+        if sym == 0xff09 { a.focus = if f == FIND && a.dlg_swap { SWAP } else { FIND }; let i = a.focus; a.lines[i].all(); return }
+        if m.ctrl && (sym == 102 || sym == 104 || sym == 115 || sym == 122 || sym == 121) { a.run(a.shortcut(sym, m)); return }
+    }
+    if sym == 0xff0d || sym == 0xff09 {
+        if f == NAME {
+            let t = a.lines[NAME].s.clone()
+            if a.go_to(t) || a.name_it(t) { a.focus = GRID } else { a.say("\"$t\" is not a cell, an area or a name."); a.lines[NAME].all() }
+            return
+        }
+        a.leave()
+        return
+    }
+    a.type_in(f, sym, ch, m)
+}
+
+/// Gives the selection a name typed in the name box.
+fn App.name_it(mut a: App, t0: str) -> bool {
+    let t = std.text.trim(t0).clone()
+    if t.len == 0 || t.len > 200 { return false }
+    let raw: [u8] = t
+    if raw[0] >= 48 && raw[0] <= 57 { return false }
+    for b in raw { if b < 128 && !in_word(b) { return false } }
+    if t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("false") || t.eq_ignore_ascii_case("r") || t.eq_ignore_ascii_case("c") || read_area(t, 1 << 40) is .Some(_) { return false }
+    let z = a.sel
+    let at = "${calc.sheet_ref(a.b.sheets[a.b.active].name)}!$$${calc.col_name(z.c0)}$$${z.r0 + 1}"
+    if !z.one() { at = "$at:$$${calc.col_name(z.c1)}$$${z.r1 + 1}" }
+    if !a.b.add_name(t, at) { return false }
+    a.say("The selection is now called $t.")
+    true
+}
+
+pub fn App.pasted(mut a: App, text: str) needs { os.C, std.sys.Fs } {
+    if a.focus < GRID {
+        let i = a.focus
+        a.pointing = false
+        let t = std.text.replace(text, "\r", "")
+        while t.ends_with("\n") { t = t[0..t.len - 1].clone() }
+        a.lines[i].insert(if i == EDIT { t } else { std.text.replace(t, "\n", " ") })
+        return
+    }
+    a.paste_text(text)
+}
+
+/// The last hit under a place, which is the one on top; its index or `hits.len()`.
+fn App.hit_at(a: App, x: i64, y: i64) -> u64 {
+    let i = a.p.hits.len()
+    while i > 0 { i -= 1; if a.p.hits[i].has(x, y) { return i } }
+    a.p.hits.len()
+}
+
+fn App.wheel(mut a: App, x: i64, y: i64, up: bool, side: bool, m: x11.Mods) {
+    if a.pop.kind != .None {
+        if up { a.pop.scroll = a.pop.scroll.saturating_sub(3) } else { a.pop.scroll += 3 }
+        a.pop.pick = 0xffffffff
+        return
+    }
+    if a.dlg == .Open || a.dlg == .SaveAs { a.list_at = if up { a.list_at.saturating_sub(3) } else { a.list_at + 3 }; return }
+    if a.dlg != .None && a.dlg != .Find { return }
+    if m.ctrl { a.zoom_to(if up { a.zoom / 10 * 10 + 10 } else { (a.zoom + 9) / 10 * 10 - 10 }); return }
+    if side || m.shift { a.left = if up { a.left.saturating_sub(1) } else { std.num.min(a.left + 1, book.MAX_COL) } }
+    else { a.top = if up { a.top.saturating_sub(3) } else { std.num.min(a.top + 3, a.last_line()) } }
+    let _ = x + y
+}
+
+/// The last line that may be scrolled to the top.
+fn App.last_line(a: App) -> u64 {
+    let s: view book.Sheet = a.b.sheets[a.b.active]
+    s.lines() + a.last_row() - s.rows().saturating_sub(1) - 1
+}
+
+pub fn App.press(mut a: App, x: i64, y: i64, button: u8, m: x11.Mods, time: u32) needs { os.C, std.sys.Fs } {
+    a.tip = false
+    a.p.mx = x
+    a.p.my = y
+    if button >= 4 && button <= 7 { a.wheel(x, y, button % 2 == 0, button > 5, m); return }
+    if button != 1 && button != 3 { return }
+    let right = button == 3
+    a.twice = !right && time - std.num.min(a.last_click, time) < 400 && (x - a.press_x).abs() < 4 && (y - a.press_y).abs() < 4
+    a.last_click = if right || a.twice { 0 } else { time }
+    a.press_x = x
+    a.press_y = y
+    let i = a.hit_at(x, y)
+    let found = i < a.p.hits.len()
+    let on_pop = a.pop.kind != .None && found && i >= a.pop_hits
+    if a.pop.kind != .None && !on_pop {
+        let was = a.pop.kind
+        if was != .Search || !a.p.hits[std.num.min(i, a.p.hits.len() - 1)].has(x, y) || a.p.hits[std.num.min(i, a.p.hits.len() - 1)].act.c != .Search { a.shut() }
+        // The button that opened a menu closes it.
+        if found && a.p.hits[i].act.c == was && was != .Search { return }
+    }
+    if !on_pop {
+        let n = a.p.boxes.len()
+        while n > 0 {
+            n -= 1
+            let b = a.p.boxes[n]
+            if x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h && !(found && a.p.hits[i].act.c == .BarTall) { a.press_text(b, x, y, m); return }
+        }
+    }
+    if found {
+        let t = a.p.hits[i].act
+        a.under_x = (a.p.hits[i].x.to_f64() / a.p.k).to_i64()
+        a.under_y = ((a.p.hits[i].y + a.p.hits[i].h).to_f64() / a.p.k).to_i64() + 2
+        if t.c == .Stay { return }
+        if t.c == .ToSheet && !on_pop {
+            if right { a.run(t); a.open_pop(.SheetMenu, a.under_x, a.under_y - 24); return }
+            if a.twice && t.n == a.b.active { a.run(Act { c: .RenameSheet }); return }
+        }
+        if !right { a.run(t) }
+        return
+    }
+    if x >= a.gr && y >= a.gy && y < a.gb {
+        let (at, n) = a.vthumb()
+        a.drag = .VBar
+        a.grab = if y >= at && y < at + n { y - at } else { n / 2 }
+        a.dragged(x, y)
+        return
+    }
+    if y >= a.gb && y < a.gb + a.p.px(10) && x >= a.gx {
+        let (at, n) = a.hthumb()
+        a.drag = .HBar
+        a.grab = if x >= at && x < at + n { x - at } else { n / 2 }
+        a.dragged(x, y)
+        return
+    }
+    if y >= a.gb || y < a.gy - a.p.px(15) || a.rows.len() == 0 || a.cols.len() == 0 { return }
+    a.press_grid(x, y, right, m)
+}
+
+fn App.press_text(mut a: App, b: Box, x: i64, y: i64, m: x11.Mods) needs { os.C } {
+    let i = b.id
+    if i == EDIT {
+        let bar = y < a.gy - a.p.px(15)
+        if a.focus != EDIT { a.leave() }
+        if !a.editing { a.edit_cell(bar) }
+        a.in_bar = bar
+        a.typed = false
+        a.pointing = false
+    } else if a.focus != i {
+        if a.focus != EDIT { a.leave() }
+        a.focus = i
+        if i == NAME { a.lines[NAME].all(); return }
+    }
+    a.focus = i
+    let s = a.lines[i].s.clone()
+    let at = a.p.spot(b, s, x, y)
+    if a.twice { a.lines[i].word(at) } else { a.lines[i].at = at; if !m.shift { a.lines[i].mark = at } }
+    a.drag = .Text
+    a.grab_i = i
+}
+
+/// The row or column whose far edge is at a pixel.
+fn edge_at(v: Vec<Slot>, at: i64, near_: i64) -> Option<u64> {
+    let i = v.len()
+    while i > 0 { i -= 1; if (v[i].at + v[i].n - at).abs() <= std.num.min(near_, v[i].n / 3 + 1) { return .Some(v[i].i) } }
+    .None
+}
+
+fn App.press_grid(mut a: App, x: i64, y: i64, right: bool, m: x11.Mods) needs { os.C, std.sys.Fs } {
+    let (r, c) = a.cell_at(x, y)
+    let last = a.last_row()
+    let on_cols = y < a.gy
+    let on_rows = x < a.gx
+    if a.can_point() && !right {
+        if on_cols && on_rows { return }
+        a.drag = .Point
+        a.focus = EDIT
+        if on_cols { a.point(0, c, last, c) } else if on_rows { a.point(r, 0, r, book.MAX_COL) }
+        else if m.shift && a.pointing { let (pr, pc) = (a.pr, a.pc); a.point(pr, pc, r, c) } else { a.point(r, c, r, c) }
+        return
+    }
+    if a.editing { let was = a.b.active; if !a.commit(false) || a.b.active != was { return }; a.layout() }
+    a.leave()
+    if on_cols && on_rows { a.select(0, 0, last, book.MAX_COL); return }
+    let z = a.sel
+    if on_cols || on_rows {
+        let edge = if on_cols { edge_at(a.cols, x, a.p.px(3)) } else { edge_at(a.rows, y, a.p.px(2)) }
+        if edge is .Some(i) { if !right {
+            if a.twice {
+                let whole = if on_cols { a.all_rows() && i >= z.c0 && i <= z.c1 } else { a.all_cols() && i >= z.r0 && i <= z.r1 }
+                if !whole { if on_cols { a.select(0, i, last, i) } else { a.select(i, 0, i, book.MAX_COL) } }
+                a.run(Act { c: if on_cols { .FitCols } else { .FitRows } })
+                if !whole { a.select(z.r0, z.c0, z.r1, z.c1) }
+                return
+            }
+            a.drag = if on_cols { .WideCol } else { .TallRow }
+            a.grab = if on_cols { x } else { y }
+            a.grab_i = i
+            a.sized = a.size_of(on_rows, i)
+            return
+        } }
+        let whole = if on_cols { a.all_rows() && c >= z.c0 && c <= z.c1 } else { a.all_cols() && r >= z.r0 && r <= z.r1 }
+        if !(right && whole) {
+            if on_cols { a.select(if m.shift { a.r } else { 0 }, if m.shift { a.c } else { c }, last, c); a.sel.r0 = 0 }
+            else { a.select(if m.shift { a.r } else { r }, if m.shift { a.c } else { 0 }, r, book.MAX_COL); a.sel.c0 = 0 }
+            if !m.shift { if on_cols { a.r = std.num.min(a.rows[a.frozen_r % a.rows.len()].i, a.rows[0].i) } else { a.c = std.num.min(a.cols[a.frozen_c % a.cols.len()].i, a.cols[0].i) }; let t = "${calc.col_name(a.c)}${a.r + 1}"; a.lines[NAME].set(t) }
+        }
+        if right { a.open_at(if on_cols { .Cols } else { .Rows }, x, y) } else { a.drag = if on_cols { .Cols } else { .Rows } }
+        return
+    }
+    if right {
+        if !z.has(r, c) { a.go(r, c) }
+        a.open_at(.CellMenu, x, y)
+        return
+    }
+    if a.on_handle(x, y) {
+        if a.twice { a.fill_beside(); return }
+        a.drag = .FillTo
+        a.fill_to = z
+        return
+    }
+    if a.twice { a.go(r, c); a.edit_cell(false); return }
+    if m.shift { a.select(a.r, a.c, r, c) } else if a.b.sheets[a.b.active].merge_at(r, c) is .Some(k) { a.select(k.r0, k.c0, k.r0, k.c0) } else { a.select(r, c, r, c) }
+    a.drag = .Cells
+}
+
+fn App.open_at(mut a: App, c: Cmd, x: i64, y: i64) { let k = a.p.k; a.open_pop(c, (x.to_f64() / k).to_i64(), (y.to_f64() / k).to_i64()) }
+
+fn App.on_handle(a: App, x: i64, y: i64) -> bool {
+    if a.editing || a.all_rows() || a.all_cols() { return false }
+    let (sx, sy, sw, sh) = a.box_of(a.sel)
+    let q = a.p.px(4)
+    // Only when the last selected cell is the one on screen.
+    let (_, _, ew, _) = a.box_of(book.Area { r0: a.sel.r1, c0: a.sel.c1, r1: a.sel.r1, c1: a.sel.c1 })
+    sw > 0 && ew > 0 && (x - sx - sw + 1).abs() <= q && (y - sy - sh + 1).abs() <= q
+}
+
+/// A double click on the fill handle fills down as far as the data beside it goes.
+fn App.fill_beside(mut a: App) needs { os.C, std.sys.Fs } {
+    let z = a.sel
+    let r = z.r1
+    let rows = a.b.sheets[a.b.active].rows()
+    let side = if z.c0 > 0 && !a.blank(r, z.c0 - 1) { z.c0 - 1 } else { z.c1 + 1 }
+    while r + 1 < rows && !a.blank(r + 1, side) && a.blank(r + 1, z.c0) { r += 1 }
+    if r > z.r1 { a.fill(z, book.Area { r1: r, ..z }, true) }
+}
+
+/// The pointer moved. True when the window should be drawn again.
+pub fn App.moved(mut a: App, x: i64, y: i64, held: bool) -> bool needs { os.C, std.sys.Fs } {
+    a.p.mx = x
+    a.p.my = y
+    a.rest_at = a.ms
+    if a.drag is .None {} else {
+        if !held { a.released(x, y, false) } else { a.dragged(x, y) }
+        return true
+    }
+    let i = a.hit_at(x, y)
+    a.pointer = a.shape_at(x, y, i)
+    if i == a.hot && !a.tip { return false }
+    a.hot = i
+    a.tip = false
+    true
+}
+
+/// 0 arrow, 1 cross, 2 column edge, 3 text, 4 hand, 5 row edge.
+fn App.shape_at(a: App, x: i64, y: i64, i: u64) -> u8 {
+    if i < a.p.hits.len() && a.pop.kind != .None && i >= a.pop_hits { return 0 }
+    for b in a.p.boxes { if x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h { return 3 } }
+    if i < a.p.hits.len() || a.pop.kind != .None && a.pop.kind != .Suggest { return 0 }
+    if x >= a.gr || y >= a.gb || y < a.gy - a.p.px(15) { return 0 }
+    if y < a.gy { return if x > a.gx && edge_at(a.cols, x, a.p.px(3)) is .Some(_) { 2 } else { 0 } }
+    if x < a.gx { return if edge_at(a.rows, y, a.p.px(2)) is .Some(_) { 5 } else { 0 } }
+    1
+}
+
+/// Sets a size without an undo step, while an edge is being dragged.
+fn App.size_now(mut a: App, rows: bool, i: u64, px: u64) {
+    let sh = a.b.active
+    if rows { let p = a.b.sheets[sh].row(i).to_u32(); a.b.sheets[sh].shape.heights.insert(p, px.to_u16()) }
+    else { let p = a.b.sheets[sh].col(i).to_u32(); a.b.sheets[sh].shape.widths.insert(p, px.to_u16()) }
+}
+
+pub fn App.dragged(mut a: App, x: i64, y: i64) needs { os.C } {
+    let (r, c) = a.cell_at(x, y)
+    let last = a.last_row()
+    match a.drag {
+        .None => {}
+        .Cells => a.select(a.r, a.c, r, c)
+        .Cols => { let r0 = a.r; a.select(0, a.c, last, c); a.r = r0 }
+        .Rows => { let c0 = a.c; a.select(a.r, 0, r, book.MAX_COL); a.c = c0 }
+        .Point => {
+            let (pr, pc, qr, qc) = (a.pr, a.pc, a.qr, a.qc)
+            if qr >= last && pr == 0 { a.point(pr, pc, qr, c) } else if qc >= book.MAX_COL && pc == 0 { a.point(pr, pc, r, qc) } else { a.point(pr, pc, r, c) }
+        }
+        .WideCol | .TallRow => {
+            let tall = a.drag is .TallRow
+            let px = a.sized.to_f64() + ((if tall { y } else { x }) - a.grab).to_f64() / a.z()
+            a.size_now(tall, a.grab_i, std.num.clamp(px.round().to_i64(), 0, if tall { 546 } else { 1790 }).to_u64())
+        }
+        .VBar => {
+            let (_, n) = a.vthumb()
+            let room = std.num.max(a.gb - a.gy - n, 1)
+            let far = a.b.sheets[a.b.active].lines().to_i64() + 20 - a.rows.len().to_i64()
+            a.top = (std.num.clamp(y - a.grab - a.gy, 0, room) * std.num.max(far, 1) / room).to_u64()
+        }
+        .HBar => {
+            let (_, n) = a.hthumb()
+            let room = std.num.max(a.gr - a.gx - n, 1)
+            let far = a.b.sheets[a.b.active].width().to_i64() + 10 - a.cols.len().to_i64()
+            a.left = (std.num.clamp(x - a.grab - a.gx, 0, room) * std.num.max(far, 1) / room).to_u64()
+        }
+        .Text => {
+            let i = a.grab_i
+            for b in a.p.boxes.clone() { if b.id == i && (i != EDIT || (b.y < a.gy - a.p.px(15)) == a.in_bar) { let s = a.lines[i].s.clone(); let to = a.p.spot(b, s, x, y); if !a.twice { a.lines[i].at = to } } }
+        }
+        .FillTo => {
+            let z = a.sel
+            // The side the pointer is further away from the selection wins.
+            let dr: i64 = if r > z.r1 { (r - z.r1).to_i64() } else if r < z.r0 { r.to_i64() - z.r0.to_i64() } else { 0 }
+            let dc: i64 = if c > z.c1 { (c - z.c1).to_i64() } else if c < z.c0 { c.to_i64() - z.c0.to_i64() } else { 0 }
+            let to = z
+            if dr.abs() * 20 >= dc.abs() * 64 { if dr > 0 { to.r1 = r } else if dr < 0 { to.r0 = r } }
+            else if dc > 0 { to.c1 = c } else if dc < 0 { to.c0 = c }
+            a.fill_to = to
+        }
+    }
+}
+
+/// Scrolls while something is dragged past the edge of the grid. True when it did.
+pub fn App.creep(mut a: App) -> bool needs { os.C } {
+    let go_ = match a.drag { .Cells | .Rows | .Cols | .FillTo | .Point => true, _ => false }
+    if !go_ || a.rows.len() == 0 || a.cols.len() == 0 { return false }
+    let (x, y) = (a.p.mx, a.p.my)
+    let was = (a.top, a.left)
+    if !(a.drag is .Cols) { if y >= a.gb { a.top = std.num.min(a.top + 1 + ((y - a.gb) / 12).to_u64(), a.last_line()) } else if y < a.gy { a.top = a.top.saturating_sub(1 + ((a.gy - y) / 12).to_u64()) } }
+    if !(a.drag is .Rows) { if x >= a.gr { a.left = std.num.min(a.left + 1, book.MAX_COL) } else if x < a.gx { a.left = a.left.saturating_sub(1) } }
+    a.layout()
+    if (a.top, a.left) == was { return false }
+    a.dragged(x, y)
+    true
+}
+
+pub fn App.released(mut a: App, x: i64, y: i64, ctrl: bool) needs { os.C, std.sys.Fs } {
+    let d = std.mem.replace(mut a.drag, .None)
+    match d {
+        .FillTo => { let z = a.sel; let to = a.fill_to; a.fill(z, to, !ctrl) }
+        .WideCol | .TallRow => {
+            let tall = d is .TallRow
+            let i = a.grab_i
+            let px = a.size_of(tall, i)
+            a.size_now(tall, i, a.sized)
+            if px == a.sized { return }
+            // All selected rows or columns take the size of the one that was dragged.
+            let z = a.sel
+            let whole = if tall { a.all_cols() && i >= z.r0 && i <= z.r1 } else { a.all_rows() && i >= z.c0 && i <= z.c1 }
+            if !whole { if tall { a.sel = book.Area { r0: i, c0: 0, r1: i, c1: 0 } } else { a.sel = book.Area { r0: 0, c0: i, r1: 0, c1: i } } }
+            a.sizes(tall, .Some(px.to_u16()), false)
+            a.sel = z
+        }
+        .Cells => if a.brush_at is .Some(k) {
+            let from = Clip { sheet: k.sheet, a: k.a, cut: false }
+            a.brush_at = .None
+            a.keep_clip = true
+            a.paste_own(from, .PasteLooks)
+        }
+        _ => {}
+    }
+    let _ = x + y
+}

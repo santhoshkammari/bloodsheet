@@ -1,0 +1,341 @@
+/// Menus and dialogs: what they offer and how they are drawn.
+namespace ui
+
+pub struct Item { act: Act, name: str, keys: str = "", icon: u16 = 0xffff, on: bool = false, gap: bool = false }
+
+/// A named command as a menu line.
+fn known(c: Cmd) -> Item {
+    for i in infos() { if i.c == c { return Item { act: Act { c }, name: i.name.clone(), keys: i.keys.clone(), icon: i.icon } } }
+    Item { act: Act { c }, name: "" }
+}
+fn some(cs: [Cmd]) -> Vec<Item> {
+    let v: Vec<Item> = []
+    let gap = false
+    for c in cs { if c == .None { gap = true; continue }; let i = known(c); i.gap = gap; gap = false; v.push(move i) }
+    v
+}
+
+/// The lines of a list menu.
+pub fn App.items(a: App, kind: Cmd) -> Vec<Item> {
+    let v: Vec<Item> = []
+    match kind {
+        .FileMenu => return some([.New, .Open, .None, .Save, .SaveAs, .None, .Help, .Quit])
+        .PasteMenu => return some([.Paste, .PasteValues, .PasteLooks])
+        .AlignMenu => return some([.Left, .Center, .Right, .None, .Top, .Middle, .Bottom, .None, .Indent, .Outdent])
+        .InsertMenu => return some([.InsertRows, .InsertCols, .None, .InsertSheet])
+        .DeleteMenu => return some([.DeleteRows, .DeleteCols, .None, .DeleteSheet])
+        .FormatMenu => return some([.RowHeight, .FitRows, .ColWidth, .FitCols, .None, .HideRows, .ShowRows, .HideCols, .ShowCols, .None, .RenameSheet, .CopySheet, .HideSheet, .ShowSheets])
+        .ClearMenu => return some([.ClearAll, .ClearLooks, .ClearCells])
+        .SortMenu => return some([.SortUp, .SortDown, .None, .Filter, .Unfilter])
+        .FindMenu => return some([.Find, .Replace, .GoTo, .None, .SelectAll])
+        .FreezeMenu => return some([.Freeze, .FreezeRow, .FreezeCol, .None, .Unfreeze])
+        .SheetMenu => return some([.InsertSheet, .DeleteSheet, .RenameSheet, .CopySheet, .None, .SheetLeft, .SheetRight, .None, .HideSheet, .ShowSheets])
+        .CellMenu => return some([.Cut, .Copy, .Paste, .PasteValues, .None, .InsertRows, .InsertCols, .DeleteRows, .DeleteCols, .ClearCells, .None, .SortUp, .SortDown, .Filter])
+        .Rows => return some([.Cut, .Copy, .Paste, .None, .InsertRows, .DeleteRows, .ClearCells, .None, .RowHeight, .FitRows, .HideRows, .ShowRows])
+        .Cols => return some([.Cut, .Copy, .Paste, .None, .InsertCols, .DeleteCols, .ClearCells, .None, .ColWidth, .FitCols, .HideCols, .ShowCols, .None, .SortUp, .SortDown])
+        .SumMenu => for i in 0..5u64 { let k = [0u64, 1, 2, 5, 4][i]; v.push(Item { act: Act { c: .Sum, n: k }, name: ["Sum", "Average", "Count numbers", "Max", "Min"][i].clone(), icon: if i == 0 { I_SUM } else { NO_ICON } }) }
+        .FuncMenu => for i in 0..COMMON.len { v.push(Item { act: Act { c: .Func, n: i }, name: COMMON[i].0.clone(), keys: COMMON[i].1.clone() }) }
+        .FontMenu => for i in 0..FACES.len { v.push(Item { act: Act { c: .SetFont, n: i }, name: FACES[i].clone(), on: a.b.fonts[a.look().font.to_u64()] == FACES[i] }) }
+        .SizeMenu => for i in SIZES { v.push(Item { act: Act { c: .SetSize, n: i * 4 }, name: "$i", on: a.look().size.to_u64() == i * 4 }) }
+        .FmtMenu => for i in 0..FORMATS.len { v.push(Item { act: Act { c: .SetFmt, n: i }, name: FORMATS[i].0.clone(), keys: if i > 0 && i < 11 { numfmt.format(if i > 4 && i < 8 { 45285.75 } else if i > 7 { 0.75 } else { 1234.5 }, FORMATS[i].1).text } else { "" }, on: a.b.fmts[a.look().fmt.to_u64()] == FORMATS[i].1 }) }
+        .BorderMenu => for i in 0..BORDERS.len { v.push(Item { act: Act { c: .SetBorder, n: i }, name: BORDERS[i].clone(), icon: if i == 1 { I_BORDER } else { NO_ICON } }) }
+        .SheetList => for i in 0..a.b.sheets.len() { v.push(Item { act: Act { c: .ToSheet, n: i }, name: if a.b.sheets[i].hidden { "${a.b.sheets[i].name} (hidden)" } else { a.b.sheets[i].name.clone() }, on: i == a.b.active }) }
+        .Suggest => {
+            let l: view Line = a.lines[EDIT]
+            let from = a.word_start()
+            let w = std.text.lower(l.s[from..l.at])
+            for i in 0..calc.FUNCS.len { if std.text.lower(calc.FUNCS[i]).starts_with(w) { v.push(Item { act: Act { c: .Suggest, n: i }, name: calc.FUNCS[i].clone() }) } }
+        }
+        .Search => {
+            let q = std.text.lower(std.text.trim(a.lines[QUERY].s))
+            for i in infos() { if i.c != .Commit && i.c != .Cancel && (q.len == 0 || std.text.lower(i.name).contains(q)) { v.push(Item { act: Act { c: i.c }, name: i.name.clone(), keys: i.keys.clone(), icon: i.icon }) } }
+            if q.len > 0 {
+                for i in 0..COMMON.len { if std.text.lower(COMMON[i].0).starts_with(q) || std.text.lower(COMMON[i].1).contains(q) { v.push(Item { act: Act { c: .Func, n: i }, name: COMMON[i].0.clone(), keys: COMMON[i].1.clone() }) } }
+                v.push(Item { act: Act { c: .Find, n: 1 }, name: "Find \"${a.lines[QUERY].s}\" in this sheet", icon: I_FIND, gap: true })
+            }
+        }
+        _ => {}
+    }
+    v
+}
+
+/// How many lines a list shows before it scrolls.
+fn App.room_for(a: App, y: i64) -> u64 { std.num.max((a.p.h() - y - 16) / 21, 4).to_u64() }
+
+pub fn App.menu(mut a: App) {
+    if a.pop.kind == .None { return }
+    a.pop_hits = a.p.hits.len()
+    if a.pop.kind == .FillMenu || a.pop.kind == .ColorMenu { a.swatches(); return }
+    if a.pop.kind == .FilterMenu { a.filter_menu(); return }
+    let v = a.items(a.pop.kind)
+    if v.len() == 0 { return }
+    let w: i64 = 60
+    for i in v { w = std.num.max(w, a.p.wide(i.name, 12.5, 0) + (if i.keys.len > 0 { a.p.wide(i.keys, 11.5, 0) + 24 } else { 0 }) + 52) }
+    if a.pop.kind == .Search { w = std.num.max(w, 338) }
+    let gaps: i64 = 0
+    for i in v { if i.gap { gaps += 1 } }
+    let x = std.num.max(std.num.min(a.pop.x, a.p.w() - w - 6), 2)
+    let tall = v.len().to_i64() * 21 + gaps * 7 + 8
+    let y = a.pop.y
+    // A menu that does not fit below its button goes up instead.
+    if y + tall > a.p.h() - 4 { y = std.num.max(a.p.h() - tall - 4, if a.pop.kind == .Search || a.pop.kind == .FontMenu { y } else { 4 }) }
+    let fits = a.room_for(y)
+    let n = std.num.min(v.len(), fits)
+    if a.pop.pick < v.len() { if a.pop.pick < a.pop.scroll { a.pop.scroll = a.pop.pick } else if a.pop.pick >= a.pop.scroll + n { a.pop.scroll = a.pop.pick + 1 - n } }
+    a.pop.scroll = std.num.min(a.pop.scroll, v.len() - n)
+    a.p.float(x, y, w, if n < v.len() { n.to_i64() * 21 + 8 } else { tall })
+    let _ = a.p.hit(x, y, w, tall, Act { c: .Stay })
+    let at = y + 4
+    for k in a.pop.scroll..a.pop.scroll + n {
+        let i: view Item = v[k]
+        if i.gap && n == v.len() { a.p.rect(x + 8, at + 3, w - 16, 1, 0xe3e3e3); at += 7 }
+        let over = a.p.hit(x + 3, at, w - 6, 21, i.act)
+        if over || k == a.pop.pick { a.p.round(x + 3, at, w - 6, 21, 3, if i.act.c == .Quit { 0xf4dcdc } else { 0xe9f3ed }) }
+        if i.on { a.p.icon(I_CHECK, x + 10, at + 5, 11, false) } else if i.icon != NO_ICON { a.p.icon(i.icon, x + 9, at + 4, 13, false) }
+        let _ = a.p.text(x + 30, at + 15, i.name, 12.5, 0, INK)
+        if i.keys.len > 0 { let q = a.p.wide(i.keys, 11.5, 0); let _ = a.p.text(x + w - q - 12, at + 15, i.keys, 11.5, 0, DIM) }
+        at += 21
+    }
+    if n < v.len() { let track = n.to_i64() * 21; let t = track * n.to_i64() / v.len().to_i64(); a.p.round(x + w - 5, y + 4 + (track - t) * a.pop.scroll.to_i64() / (v.len() - n).to_i64(), 3, t, 1, 0xbdbdbd) }
+}
+
+fn App.swatches(mut a: App) {
+    let fill = a.pop.kind == .FillMenu
+    let c: Cmd = if fill { .SetFill } else { .SetColor }
+    let x = a.pop.x
+    let y = a.pop.y
+    a.p.float(x, y, 196, 152)
+    let _ = a.p.hit(x, y, 196, 152, Act { c: .Stay })
+    if a.p.hit(x + 4, y + 4, 188, 22, Act { c, n: 0xffffffff }) { a.p.round(x + 4, y + 4, 188, 22, 3, HOVER) }
+    a.p.panel(x + 10, y + 8, 14, 14, 2, if fill { 0xffffff } else { 0 }, 0x9a9a9a)
+    let _ = a.p.text(x + 32, y + 19, if fill { "No fill" } else { "Automatic" }, 12.5, 0, INK)
+    for i in 0..60u64 {
+        let px = x + 8 + (i % 10).to_i64() * 18
+        let row = (i / 10).to_i64()
+        let py = y + 32 + row * 18 + (if row > 0 { 4 } else { 0 }) + (if row > 4 { 4 } else { 0 })
+        let over = a.p.hit(px, py, 18, 18, Act { c, n: PALETTE[i].to_u64() })
+        a.p.panel(px + 2, py + 2, 14, 14, 2, PALETTE[i], if over { INK } else { 0xd0d0d0 })
+    }
+}
+
+fn App.filter_menu(mut a: App) {
+    let x = std.num.min(a.pop.x, a.p.w() - 236)
+    let y = std.num.min(a.pop.y, a.p.h() - 330)
+    a.p.float(x, y, 230, 322)
+    let _ = a.p.hit(x, y, 230, 322, Act { c: .Stay })
+    let at = y + 5
+    for i in [(I_UP, "Sort ascending", Act { c: .FilterSort, n: 0 }), (I_DOWN, "Sort descending", Act { c: .FilterSort, n: 1 }), (I_FILTERED, "Clear this column's filter", Act { c: .FilterClear })] {
+        if a.p.hit(x + 4, at, 222, 21, i.2) { a.p.round(x + 4, at, 222, 21, 3, HOVER) }
+        a.p.icon(i.0, x + 10, at + 4, 13, false)
+        let _ = a.p.text(x + 32, at + 15, i.1, 12.5, 0, INK)
+        at += 21
+    }
+    a.p.rect(x + 8, at + 3, 214, 1, 0xe3e3e3)
+    at += 8
+    let all = true
+    for v in a.values { if !v.1 { all = false } }
+    let n: u64 = 9
+    a.pop.scroll = std.num.min(a.pop.scroll, a.values.len().saturating_sub(n))
+    for k in 0..n + 1 {
+        if k > a.values.len() { break }
+        let i = a.pop.scroll + k
+        if k > 0 && i > a.values.len() { break }
+        let act = if k == 0 { Act { c: .FilterAll } } else { Act { c: .FilterItem, n: i - 1 } }
+        if a.p.hit(x + 4, at, 222, 20, act) { a.p.round(x + 4, at, 222, 20, 3, HOVER) }
+        let on = if k == 0 { all } else { a.values[i - 1].1 }
+        a.p.check(x + 11, at + 4, on)
+        let name = if k == 0 { "(Select all)" } else if a.values[i - 1].0.len == 0 { "(Blanks)" } else { a.values[i - 1].0.clone() }
+        a.p.fit(x + 32, at + 14, 184, name, 12.5, 0, INK)
+        at += 20
+    }
+    if a.values.len() > n { let t = std.num.max(180 * n.to_i64() / a.values.len().to_i64(), 12); a.p.round(x + 224, y + 96 + (180 - t) * a.pop.scroll.to_i64() / (a.values.len() - n).to_i64(), 3, t, 1, 0xbdbdbd) }
+    a.p.button("Apply", x + 76, y + 292, 68, Act { c: .FilterOk }, true)
+    a.p.button("Cancel", x + 152, y + 292, 68, Act { c: .Cancel }, false)
+}
+
+fn Pen.check(mut p: Pen, x: i64, y: i64, on: bool) {
+    p.panel(x, y, 12, 12, 2, if on { GREEN } else { 0xffffff }, if on { GREEN } else { 0x8a8a8a })
+    if on { p.icon_in(I_CHECK, x + 1, y + 1, 10, 0xffffff) }
+}
+
+fn Pen.button(mut p: Pen, s: str, x: i64, y: i64, w: i64, act: Act, main: bool) {
+    let over = p.hit(x, y, w, 23, act)
+    if main { p.round(x, y, w, 23, 4, if over { 0x0e6b38 } else { GREEN }) } else { p.panel(x, y, w, 23, 4, if over { HOVER } else { 0xffffff }, LINE) }
+    p.centered(x, y + 15, w, s, 12.5, 0, if main { 0xffffff } else { INK })
+}
+
+/// Starts a box that takes over the window.
+fn App.modal(mut a: App, w: i64, h: i64, title: str) -> (i64, i64) {
+    let x = (a.p.w() - w) / 2
+    let y = std.num.max((a.p.h() - h) / 3, 8)
+    a.p.c.tint(0, 0, a.p.c.w, a.p.c.h, 0, 60)
+    a.p.hits.clear()
+    a.p.boxes.clear()
+    let (sw, sh) = (a.p.w() + 9, a.p.h() + 9)
+    let _ = a.p.hit(0, 0, sw, sh, Act { c: .Stay })
+    a.p.float(x, y, w, h)
+    let _ = a.p.text(x + 18, y + 26, title, 16.0, 1, INK)
+    if a.p.hit(x + w - 32, y + 8, 24, 24, Act { c: .Cancel }) { a.p.round(x + w - 32, y + 8, 24, 24, 4, HOVER) }
+    a.p.icon(I_CLOSE, x + w - 26, y + 14, 12, false)
+    (x, y)
+}
+
+fn App.para(mut a: App, s: str, x: i64, y: i64, w: i64) -> i64 {
+    let st = a.p.style(0, 13.0)
+    let room = w.to_f64() * a.p.k
+    let at = y
+    for q in a.lines_of(st, s, room, true) { let _ = a.p.text(x, at, s[q.0..q.1], 13.0, 0, INK); at += 18 }
+    at
+}
+
+pub fn App.dialog(mut a: App) {
+    match a.dlg {
+        .Find => a.find_box()
+        .Open => a.file_box("Open", true)
+        .SaveAs => a.file_box("Save as", false)
+        .Ok => {
+            let title = match a.ask { .None => "Bloodsheet", .Save => "Some parts will not be kept", .SaveAs => "Replace this file?", .DeleteSheet => "Delete this sheet?", _ => "Save your changes?" }
+            let note = a.note.clone()
+            let st = a.p.style(0, 13.0)
+            let n = a.lines_of(st, note, 364.0 * a.p.k, true).len().to_i64()
+            let (x, y) = a.modal(400, 92 + n * 18, title)
+            let _ = a.para(note, x + 18, y + 50, 364)
+            let b = y + 56 + n * 18
+            match a.ask {
+                .None => a.p.button("OK", x + 306, b, 76, Act { c: .Cancel }, true)
+                .Save => { a.p.button("Save anyway", x + 98, b, 100, Act { c: .Ok }, true); a.p.button("Save as .xlsx", x + 206, b, 94, Act { c: .Else }, false); a.p.button("Cancel", x + 308, b, 74, Act { c: .Cancel }, false) }
+                .SaveAs => { a.p.button("Replace", x + 222, b, 78, Act { c: .Ok }, true); a.p.button("Cancel", x + 308, b, 74, Act { c: .Cancel }, false) }
+                .DeleteSheet => { a.p.button("Delete", x + 222, b, 78, Act { c: .Ok }, true); a.p.button("Cancel", x + 308, b, 74, Act { c: .Cancel }, false) }
+                _ => { a.p.button("Save", x + 138, b, 74, Act { c: .Ok }, true); a.p.button("Don't save", x + 220, b, 80, Act { c: .No }, false); a.p.button("Cancel", x + 308, b, 74, Act { c: .Cancel }, false) }
+            }
+        }
+        .RowHeight | .ColWidth => {
+            let row = a.dlg == .RowHeight
+            let (x, y) = a.modal(260, 118, if row { "Row height" } else { "Column width" })
+            let _ = a.p.text(x + 18, y + 58, if row { "Pixels" } else { "Characters" }, 13.0, 0, INK)
+            a.p.panel(x + 96, y + 43, 146, 22, 3, 0xffffff, GREEN)
+            a.p.field(a.lines[PATH], x + 98, y + 45, 142, 18, 13.0, PATH, true)
+            a.p.button("OK", x + 86, y + 80, 74, Act { c: .Ok }, true)
+            a.p.button("Cancel", x + 168, y + 80, 74, Act { c: .Cancel }, false)
+        }
+        .Help => {
+            let (x, y) = a.modal(560, 408, "Bloodsheet 0.1.0")
+            let _ = a.p.text(x + 18, y + 48, "A small, fast spreadsheet for Linux, written in Blood.", 13.0, 0, DIM)
+            let keys: [(str, str); 24] = [
+                ("Ctrl+O", "Open"), ("Ctrl+S", "Save"), ("Ctrl+Shift+S", "Save as"), ("Ctrl+Z / Y", "Undo / redo"), ("Ctrl+C / X / V", "Copy / cut / paste"), ("Ctrl+Shift+V", "Paste values")
+                ("F2", "Edit cell"), ("Alt+Enter", "Line break in a cell"), ("F4", "Fix a reference with $$"), ("Alt+=", "AutoSum"), ("Ctrl+D / R", "Fill down / right"), ("Ctrl+;", "Today's date")
+                ("Ctrl+F / H", "Find / replace"), ("Ctrl+G", "Go to cell"), ("Ctrl+Shift+L", "Filter"), ("Ctrl+arrows", "Jump to the edge of data"), ("Shift+arrows", "Extend the selection"), ("Ctrl+A", "Select region, then all")
+                ("Ctrl+Space", "Select columns"), ("Shift+Space", "Select rows"), ("Ctrl+PgUp / PgDn", "Previous / next sheet"), ("Ctrl++ / Ctrl+-", "Insert / delete"), ("Ctrl+wheel", "Zoom"), ("Alt+Q", "Search commands")
+            ]
+            for i in 0..24u64 {
+                let cx = x + 18 + (i / 12).to_i64() * 268
+                let cy = y + 76 + (i % 12).to_i64() * 23
+                let _ = a.p.text(cx, cy, keys[i].0, 12.5, 1, INK)
+                let _ = a.p.text(cx + 112, cy, keys[i].1, 12.5, 0, INK)
+            }
+            let _ = a.p.text(x + 18, y + 388, "Font: Carlito, SIL Open Font License 1.1", 11.5, 0, DIM)
+            a.p.button("Close", x + 468, y + 372, 74, Act { c: .Cancel }, true)
+        }
+        _ => {}
+    }
+}
+
+fn App.find_box(mut a: App) {
+    let more = a.dlg_swap
+    let w: i64 = 336
+    let x = a.p.w() - w - 24
+    let y = (a.gy.to_f64() / a.p.k).to_i64() + 8
+    let h: i64 = if more { 124 } else { 70 }
+    a.p.float(x, y, w, h)
+    let _ = a.p.hit(x, y, w, h, Act { c: .Stay })
+    a.p.panel(x + 10, y + 10, 214, 22, 3, 0xffffff, if a.focus == FIND { GREEN } else { LINE })
+    if a.lines[FIND].s.len == 0 { let _ = a.p.text(x + 18, y + 25, "Find", 12.5, 0, DIM) }
+    a.p.field(a.lines[FIND], x + 12, y + 12, 210, 18, 12.5, FIND, a.focus == FIND)
+    for i in [(I_PREV, x + 230, Act { c: .Prev }), (I_NEXT, x + 254, Act { c: .Next }), (I_CLOSE, x + 306, Act { c: .Cancel })] {
+        if a.p.hit(i.1, y + 10, 22, 22, i.2) { a.p.round(i.1, y + 10, 22, 22, 3, HOVER) }
+        a.p.icon(i.0, i.1 + 5, y + 15, 12, false)
+    }
+    if a.p.hit(x + 278, y + 10, 24, 22, Act { c: .Expand }) { a.p.round(x + 278, y + 10, 24, 22, 3, HOVER) }
+    a.p.icon(I_CHEVRON, x + 285, y + 16, 10, false)
+    let _ = a.p.hit(x + 10, y + 42, 90, 18, Act { c: .Case })
+    a.p.check(x + 12, y + 45, a.match_case)
+    let _ = a.p.text(x + 30, y + 55, "Match case", 12.0, 0, INK)
+    let _ = a.p.hit(x + 112, y + 42, 90, 18, Act { c: .Whole })
+    a.p.check(x + 114, y + 45, a.whole)
+    let _ = a.p.text(x + 132, y + 55, "Whole cell", 12.0, 0, INK)
+    if !more { return }
+    a.p.panel(x + 10, y + 66, 214, 22, 3, 0xffffff, if a.focus == SWAP { GREEN } else { LINE })
+    if a.lines[SWAP].s.len == 0 { let _ = a.p.text(x + 18, y + 81, "Replace with", 12.5, 0, DIM) }
+    a.p.field(a.lines[SWAP], x + 12, y + 68, 210, 18, 12.5, SWAP, a.focus == SWAP)
+    a.p.button("Replace", x + 10, y + 94, 80, Act { c: .Swap }, false)
+    a.p.button("Replace all", x + 98, y + 94, 88, Act { c: .SwapAll }, false)
+}
+
+/// The places in the open box: folders, and the files this app reads.
+pub fn App.shown_list(a: App) -> Vec<u64> {
+    let v: Vec<u64> = []
+    let q = if a.dlg == .Open && !a.lines[PATH].s.contains("/") { std.text.lower(a.lines[PATH].s) } else { "" }
+    for i in 0..a.list.len() { if q.len == 0 || std.text.lower(a.list[i].name).contains(q) { v.push(i) } }
+    v
+}
+
+fn App.file_box(mut a: App, title: str, opening: bool) {
+    let (x, y) = a.modal(560, 420, title)
+    if a.p.hit(x + 18, y + 40, 22, 22, Act { c: .Up }) { a.p.round(x + 18, y + 40, 22, 22, 3, HOVER) }
+    a.p.icon(I_UPDIR, x + 22, y + 44, 14, false)
+    a.p.fit(x + 46, y + 55, 490, a.dir, 12.5, 0, DIM)
+    a.p.panel(x + 18, y + 66, 524, 24, 3, 0xffffff, GREEN)
+    if a.lines[PATH].s.len == 0 { let _ = a.p.text(x + 28, y + 82, if opening { "Type part of a name, or a whole path" } else { "File name" }, 13.0, 0, DIM) }
+    a.p.field(a.lines[PATH], x + 20, y + 68, 520, 20, 13.0, PATH, true)
+    let v = a.shown_list()
+    let n: u64 = 13
+    a.list_at = std.num.min(a.list_at, v.len().saturating_sub(n))
+    a.p.panel(x + 18, y + 98, 524, 276, 3, 0xffffff, LINE)
+    if v.len() == 0 { let _ = a.p.text(x + 32, y + 122, "Nothing here that can be opened.", 13.0, 0, DIM) }
+    for k in a.list_at..std.num.min(v.len(), a.list_at + n) {
+        let at = y + 100 + (k - a.list_at).to_i64() * 21
+        let over = a.p.hit(x + 20, at, 512, 21, Act { c: .ItemAt, n: v[k] })
+        if v[k] == a.list_pick { a.p.round(x + 21, at, 510, 21, 3, 0xd5ebdf) } else if over { a.p.round(x + 21, at, 510, 21, 3, HOVER) }
+        a.p.icon(if a.list[v[k]].dir { I_OPEN } else { I_SHEET }, x + 28, at + 4, 13, false)
+        let name = a.list[v[k]].name.clone()
+        a.p.fit(x + 50, at + 15, 470, name, 13.0, 0, INK)
+    }
+    if v.len() > n { let t = std.num.max(272 * n.to_i64() / v.len().to_i64(), 14); a.p.round(x + 535, y + 100 + (272 - t) * a.list_at.to_i64() / (v.len() - n).to_i64(), 4, t, 2, 0xbdbdbd) }
+    if !opening {
+        let own = files.ext(a.lines[PATH].s)
+        for i in 0..3u64 {
+            let e = ["xlsx", "csv", "tsv"][i]
+            let bx = x + 18 + i.to_i64() * 70
+            let _ = a.p.hit(bx, y + 384, 64, 23, Act { c: .Ext, n: i })
+            a.p.panel(bx, y + 384, 64, 23, 4, if own == e { 0xd5ebdf } else { 0xffffff }, LINE)
+            a.p.centered(bx, y + 399, 64, ".$e", 12.5, 0, INK)
+        }
+    }
+    a.p.button(if opening { "Open" } else { "Save" }, x + 386, y + 384, 74, Act { c: .Ok }, true)
+    a.p.button("Cancel", x + 468, y + 384, 74, Act { c: .Cancel }, false)
+}
+
+/// The words for the button under the pointer.
+pub fn App.tooltip(mut a: App) {
+    if !a.tip || a.pop.kind != .None { return }
+    let i = a.p.hits.len()
+    while i > 0 {
+        i -= 1
+        let h: view Hit = a.p.hits[i]
+        if !h.has(a.p.mx, a.p.my) { continue }
+        let c = h.act.c
+        let k = a.p.k
+        let x = (h.x.to_f64() / k).to_i64()
+        let y = ((h.y + h.h).to_f64() / k).to_i64() + 5
+        let s = ""
+        for q in infos() { if q.c == c && c != .Save && c != .Open { s = if q.keys.len > 0 { "${q.name} (${q.keys})" } else { q.name.clone() } } }
+        if c == .SetBorder { s = "Borders" } else if c == .SetFill { s = "Fill color" } else if c == .SetColor { s = "Font color" } else if c == .BarTall { s = "Expand or shrink the formula bar" }
+        if s.len == 0 { return }
+        let w = a.p.wide(s, 12.0, 0) + 16
+        x = std.num.min(x, a.p.w() - w - 6)
+        if y + 22 > a.p.h() { y -= 48 }
+        a.p.float(x, y, w, 21)
+        let _ = a.p.text(x + 8, y + 14, s, 12.0, 0, INK)
+        return
+    }
+}

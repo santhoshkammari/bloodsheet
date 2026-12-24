@@ -1,0 +1,349 @@
+/// Drawing the cells, the headers and everything laid over them.
+namespace ui
+
+const GRIDLINE: u32 = 0xe1e1e1
+const HEAD: u32 = 0xf0f0f0
+const HEAD_ON: u32 = 0xcaead8
+const REFS: [u32; 6] = [0x4472c4, 0xc0504d, 0x7030a0, 0x00803c, 0xd06800, 0x008080]
+
+/// Splits text into lines that fit.
+fn App.lines_of(mut a: App, st: font.Style, s: str, room: f64, wrap: bool) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let gap: u64 = 0
+    let used: f64 = 0.0
+    let i: u64 = 0
+    while i < s.len {
+        let c = s.byte(i)
+        if c == 10 { out.push((from, i)); i += 1; from = i; gap = i; used = 0.0; continue }
+        let e = after(s, i)
+        let w = a.p.fs.width(st, s[i..e])
+        if wrap && used + w > room && i > from && c != 32 {
+            if gap > from { out.push((from, gap)); from = gap; used = a.p.fs.width(st, s[from..i]) }
+            else { out.push((from, i)); from = i; used = 0.0 }
+            gap = from
+        }
+        used += w
+        i = e
+        if c == 32 || c == 45 { gap = i }
+    }
+    out.push((from, s.len))
+    out
+}
+
+fn dashes(mut c: gfx.Canvas, x: i64, y: i64, w: i64, h: i64, color: u32) {
+    let i: i64 = 0
+    while i < w { c.rect(x + i, y, std.num.min(4, w - i), 2, color); c.rect(x + i, y + h - 2, std.num.min(4, w - i), 2, color); i += 7 }
+    i = 0
+    while i < h { c.rect(x, y + i, 2, std.num.min(4, h - i), color); c.rect(x + w - 2, y + i, 2, std.num.min(4, h - i), color); i += 7 }
+}
+
+/// A number as General shows it in the room there is.
+fn App.short(mut a: App, x: f64, st: font.Style, room: f64) -> str {
+    let digits: u64 = 11
+    let s = numfmt.general(x, digits)
+    while digits > 1 && a.p.fs.width(st, s) > room { digits -= 1; s = numfmt.general(x, digits) }
+    // Fewer digits must not lose the whole part.
+    if s.len == 0 || a.p.fs.width(st, s) > room { "" } else { s }
+}
+
+/// Draws a cell's text. `k` is the first column on screen that belongs to it and `left` where it may begin.
+fn App.cell(mut a: App, r: u64, c: u64, x: i64, y: i64, w: i64, h: i64, k: u64, left: i64, merged: bool) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    let val = a.b.value(sh, r, c)
+    if val is .Empty { return }
+    let l = a.b.looks[a.b.sheets[sh].look(r, c).to_u64()]
+    let z = a.z()
+    let st = a.style(l, z)
+    let px = l.size.to_f64() / 3.0 * z
+    let pad = 3.0 * z + l.indent.to_f64() * 9.0 * z
+    let room = w.to_f64() - pad - 3.0 * z
+    let color = if l.color == book.NONE { 0 } else { l.color }
+    let text = ""
+    let number = false
+    let align = l.halign
+    if val is .Num(n) {
+        number = true
+        if align == 0 { align = 3 }
+        if l.fmt == 0 { text = a.short(n, st, room + 2.0) } else {
+            let s = a.b.render(.Num(n), l.fmt)
+            if s.color != numfmt.NONE { color = s.color }
+            text = s.text
+            if a.p.fs.width(st, text) > room + 3.0 { text = "" }
+        }
+        if text.len == 0 {
+            let one = std.f64.max(a.p.fs.width(st, "#"), 1.0)
+            for _ in 0..std.num.max(((room + 3.0) / one).to_i64(), 1) { text = "$text#" }
+        }
+    } else {
+        if align == 0 { align = if val is .Str(_) { 1 } else { 2 } }
+        number = !(val is .Str(_))
+        text = a.b.render(move val, l.fmt).text
+    }
+    let wrap = l.flags & book.WRAP != 0 && !number
+    let x0 = std.num.max(x, left)
+    let x1 = x + w
+    let wide = if wrap { 0.0 } else { a.p.fs.width(st, text) }
+    if !number && !merged && !wrap && wide > room {
+        // Long text runs over empty neighbours on the side it is headed for.
+        let tail = if align == 1 { wide - room } else if align == 2 { (wide - room) / 2.0 } else { 0.0 }
+        let i = k
+        let edge = if k < a.frozen_c { a.frozen_c } else { a.cols.len() }
+        let free = a.cols[k].i != c
+        while tail > (x1 - x - w).to_f64() && (free || i + 1 < edge) {
+            if !free { i += 1 }
+            if !a.blank(r, a.cols[i].i) { break }
+            let end = a.cols[i].at + a.cols[i].n
+            // The gridline under the text goes.
+            if a.b.looks[a.b.sheets[sh].look(r, a.cols[i].i).to_u64()].fill == book.NONE && a.cols[i].at > a.gx && !free { a.p.c.rect(a.cols[i].at - 1, y, 1, h - 1, 0xffffff) }
+            x1 = end
+            if free { free = false; if i + 1 >= edge { break } }
+        }
+        let head = if align == 3 { wide - room } else if align == 2 { (wide - room) / 2.0 } else { 0.0 }
+        i = k
+        while head > (x - x0).to_f64() && i > (if k < a.frozen_c { 0 } else { a.frozen_c }) {
+            i -= 1
+            if !a.blank(r, a.cols[i].i) { break }
+            if a.b.looks[a.b.sheets[sh].look(r, a.cols[i].i).to_u64()].fill == book.NONE { a.p.c.rect(a.cols[i].at + a.cols[i].n - 1, y, 1, h - 1, 0xffffff) }
+            x0 = a.cols[i].at
+        }
+    }
+    a.p.c.clip(x0, y, std.num.min(x1, a.gr) - x0 - 1, std.num.min(y + h, a.gb) - y)
+    let parts: Vec<(u64, u64)> = if wrap { a.lines_of(st, text, room, true) } else { [(0, text.len)] }
+    let lh = (px * 1.25).round().to_i64()
+    let all = lh * (parts.len().to_i64() - 1)
+    let base = if l.valign == 1 { y + (px * 0.95).round().to_i64() } else if l.valign == 2 { y + (h - all + (px * 0.64).to_i64()) / 2 } else { y + h - 1 - (px * 0.26).round().to_i64() - all }
+    // Text too tall for its cell keeps its first line in view.
+    if parts.len() > 1 { base = std.num.max(base, y + (px * 0.95).round().to_i64()) }
+    for q in parts {
+        let s = text[q.0..q.1].clone()
+        let n = if wrap { a.p.fs.width(st, std.text.trim(s)) } else { wide }
+        let at = if align == 3 { (x + w).to_f64() - pad - n } else if align == 2 { x.to_f64() + (w.to_f64() - n) / 2.0 } else { x.to_f64() + pad }
+        let _ = a.p.fs.draw(mut a.p.c, st, at, base, s, color)
+        let t = std.num.max((px / 14.0).round().to_i64(), 1)
+        if l.flags & book.UNDER != 0 { a.p.c.rect(at.to_i64(), base + t, n.to_i64() + 1, t, color) }
+        if l.flags & book.STRIKE != 0 { a.p.c.rect(at.to_i64(), base - (px * 0.25).to_i64(), n.to_i64() + 1, t, color) }
+        base += lh
+    }
+    a.p.c.unclip()
+}
+
+fn edge(mut c: gfx.Canvas, x: i64, y: i64, n: i64, down: bool, kind: u8, color: u32) {
+    if kind == 5 {
+        let i: i64 = 0
+        while i < n { if down { c.rect(x, y + i, 1, std.num.min(3, n - i), color) } else { c.rect(x + i, y, std.num.min(3, n - i), 1, color) }; i += 5 }
+        return
+    }
+    let t: i64 = if kind == 2 { 2 } else if kind == 3 { 3 } else { 1 }
+    let o = if t > 1 { 1 } else { 0 }
+    if down { c.rect(x - o, y - o, t, n + o, color) } else { c.rect(x - o, y - o, n + o, t, color) }
+    if kind == 4 { if down { c.rect(x - 2, y, 1, n, color) } else { c.rect(x, y - 2, n, 1, color) } }
+}
+
+pub fn App.grid(mut a: App) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    let rows = a.rows.clone()
+    let cols = a.cols.clone()
+    let right = if cols.len() > 0 { std.num.min(cols[cols.len() - 1].at + cols[cols.len() - 1].n, a.gr) } else { a.gx }
+    let foot = if rows.len() > 0 { std.num.min(rows[rows.len() - 1].at + rows[rows.len() - 1].n, a.gb) } else { a.gy }
+    a.p.c.clip(a.gx, a.gy, a.gr - a.gx, a.gb - a.gy)
+    a.p.c.rect(a.gx, a.gy, a.gr - a.gx, a.gb - a.gy, 0xffffff)
+    if a.b.sheets[sh].gridlines {
+        for s in rows { a.p.c.rect(a.gx, s.at + s.n - 1, right - a.gx, 1, GRIDLINE) }
+        for s in cols { a.p.c.rect(s.at + s.n - 1, a.gy, 1, foot - a.gy, GRIDLINE) }
+    }
+    // Backgrounds first, so that text can run over a neighbour.
+    let bare = a.b.looks.len() <= 2
+    if !bare {
+        for s in rows { for t in cols {
+            let f = a.b.looks[a.b.sheets[sh].look(s.i, t.i).to_u64()].fill
+            if f != book.NONE { a.p.c.rect(t.at - 1, s.at - 1, t.n + 1, s.n + 1, f) }
+        } }
+    }
+    a.p.c.unclip()
+    let merges: Vec<book.Area> = []
+    if rows.len() > 0 && cols.len() > 0 {
+        let view_ = book.Area { r0: rows[0].i, c0: cols[0].i, r1: rows[rows.len() - 1].i, c1: cols[cols.len() - 1].i }
+        for m in a.b.sheets[sh].shape.merges { if m.meets(view_) { merges.push(m) } }
+    }
+    for s in rows {
+        // Text that starts left of the view and runs into it.
+        if a.left > 0 && a.frozen_c < cols.len() && a.blank(s.i, cols[a.frozen_c].i) {
+            let c = a.left
+            let x = cols[a.frozen_c].at
+            let stop = std.num.max(a.b.sheets[sh].shape.freeze_cols, a.left.saturating_sub(24))
+            while c > stop {
+                c -= 1
+                x -= a.col_w(c)
+                if !a.blank(s.i, c) {
+                    let held = false
+                    for m in merges { if m.has(s.i, c) { held = true } }
+                    if !held { let at = a.frozen_c; let l = cols[at].at; let w = a.col_w(c); a.cell(s.i, c, x, s.at, w, s.n, at, l, false) }
+                    break
+                }
+            }
+        }
+        for k in 0..cols.len() {
+            let t = cols[k]
+            if a.b.sheets[sh].at(s.i, t.i) == cell.EMPTY { continue }
+            let held = false
+            for m in merges { if m.has(s.i, t.i) { held = true } }
+            if !held { a.cell(s.i, t.i, t.at, s.at, t.n, s.n, k, t.at, false) }
+        }
+    }
+    for m in merges {
+        let (x, y, w, h) = a.box_of(m)
+        if w == 0 { continue }
+        let f = a.b.looks[a.b.sheets[sh].look(m.r0, m.c0).to_u64()].fill
+        a.p.c.clip(a.gx, a.gy, a.gr - a.gx, a.gb - a.gy)
+        a.p.c.rect(x, y, w - 1, h - 1, if f == book.NONE { 0xffffff } else { f })
+        a.p.c.unclip()
+        // The part scrolled out of view still counts for placing the text.
+        let lx = x
+        let ly = y
+        let i = m.c0
+        while i < a.left && i >= a.b.sheets[sh].shape.freeze_cols && i <= m.c1 { lx -= a.col_w(i); i += 1 }
+        i = m.r0
+        let first = a.b.sheets[sh].line(a.top)
+        while i < first && i >= a.b.sheets[sh].shape.freeze_rows && i <= m.r1 { ly -= a.row_h(i); i += 1 }
+        let full_w: i64 = 0
+        for c in m.c0..std.num.min(m.c1 + 1, m.c0 + 400) { full_w += a.col_w(c) }
+        let full_h: i64 = 0
+        for r in m.r0..std.num.min(m.r1 + 1, m.r0 + 2000) { full_h += a.row_h(r) }
+        if ly >= a.gy { a.cell(m.r0, m.c0, lx, ly, full_w, full_h, 0, x, true) }
+    }
+    a.p.c.clip(a.gx, a.gy, a.gr - a.gx, a.gb - a.gy)
+    if !bare {
+        for s in rows { for t in cols {
+            let l = a.b.looks[a.b.sheets[sh].look(s.i, t.i).to_u64()]
+            if l.top | l.right | l.bottom | l.left == 0 { continue }
+            if l.top != 0 { edge(mut a.p.c, t.at - 1, s.at - 1, t.n + 1, false, l.top, l.edge) }
+            if l.bottom != 0 { edge(mut a.p.c, t.at - 1, s.at + s.n - 1, t.n + 1, false, l.bottom, l.edge) }
+            if l.left != 0 { edge(mut a.p.c, t.at - 1, s.at - 1, s.n + 1, true, l.left, l.edge) }
+            if l.right != 0 { edge(mut a.p.c, t.at + t.n - 1, s.at - 1, s.n + 1, true, l.right, l.edge) }
+        } }
+    }
+    if a.frozen_r > 0 { let s = rows[a.frozen_r - 1]; a.p.c.rect(a.gx, s.at + s.n - 1, right - a.gx, 1, 0x9a9a9a) }
+    if a.frozen_c > 0 { let s = cols[a.frozen_c - 1]; a.p.c.rect(s.at + s.n - 1, a.gy, 1, foot - a.gy, 0x9a9a9a) }
+    if a.b.sheets[sh].shape.filter is .Some(f) {
+        for s in rows { if s.i == f.r0 { for t in cols { if t.i >= f.c0 && t.i <= f.c1 {
+            let n = std.num.min(a.p.px(12), s.n - 2)
+            let x = t.at + t.n - n - 2
+            let y = s.at + s.n - n - 1
+            let k = a.p.k
+            let on = false
+            let pc = a.b.sheets[sh].col(t.i)
+            for q in a.b.sheets[sh].shape.rules { if q.col == pc { on = true } }
+            a.p.c.panel(x, y, n, n, 2, 0xffffff, 0xb0b0b0)
+            a.p.icon(if on { I_FILTERED } else { I_CHEVRON }, ((x + 1).to_f64() / k).round().to_i64(), ((y + 1).to_f64() / k).round().to_i64(), std.num.max(((n - 2).to_f64() / k).to_i64(), 4), false)
+            if x > a.gx { a.p.hits.push(Hit { x, y, w: n, h: n, act: Act { c: .FilterMenu, n: t.i } }) }
+        } } } }
+    }
+    a.overlay()
+    a.p.c.unclip()
+    a.heads(rows, cols, right, foot)
+}
+
+/// The selection, copied cells and the references of a formula being typed.
+fn App.overlay(mut a: App) {
+    if a.editing && a.lines[EDIT].s.starts_with("=") {
+        if a.b.active != a.esh && !a.pointing { return }
+        let n: u64 = 0
+        for z in refs_in(a.lines[EDIT].s, a.last_row(), a.b.sheets[a.b.active].name, a.b.active == a.esh) {
+            let (x, y, w, h) = a.box_of(z)
+            if w > 0 { let c = REFS[n % 6]; a.p.c.tint(x, y, w - 1, h - 1, c, 24); a.p.c.frame(x - 1, y - 1, w + 1, h + 1, 2, c) }
+            n += 1
+        }
+        return
+    }
+    let (x, y, w, h) = a.box_of(a.sel)
+    if w > 0 {
+        let whole = a.b.sheets[a.b.active].merge_at(a.r, a.c)
+        let own = if whole is .Some(m) { m } else { book.Area { r0: a.r, c0: a.c, r1: a.r, c1: a.c } }
+        let (ax, ay, aw, ah) = a.box_of(own)
+        if a.sel != own {
+            // Everything but the active cell is tinted.
+            if aw == 0 { a.p.c.tint(x, y, w - 1, h - 1, 0x107c41, 26) } else {
+                a.p.c.tint(x, y, w - 1, ay - y, 0x107c41, 26)
+                a.p.c.tint(x, ay + ah - 1, w - 1, y + h - ay - ah, 0x107c41, 26)
+                a.p.c.tint(x, ay, ax - x, ah - 1, 0x107c41, 26)
+                a.p.c.tint(ax + aw - 1, ay, x + w - ax - aw, ah - 1, 0x107c41, 26)
+            }
+        }
+        if a.editing { return }
+        a.p.c.frame(x - 1, y - 1, w + 1, h + 1, 2, GREEN)
+        let q = a.p.px(5)
+        a.p.c.rect(x + w - 1 - q / 2 - 1, y + h - 1 - q / 2 - 1, q + 2, q + 2, 0xffffff)
+        a.p.c.rect(x + w - 1 - q / 2, y + h - 1 - q / 2, q, q, GREEN)
+    }
+    if a.drag is .FillTo { let (fx, fy, fw, fh) = a.box_of(a.fill_to); if fw > 0 { dashes(mut a.p.c, fx - 1, fy - 1, fw + 1, fh + 1, 0x5f6b63) } }
+    if a.clip is .Some(k) { if k.sheet == a.b.active { let (kx, ky, kw, kh) = a.box_of(k.a); if kw > 0 { dashes(mut a.p.c, kx - 1, ky - 1, kw + 1, kh + 1, GREEN) } } }
+}
+
+/// The references to one sheet in a formula, in order.
+pub fn refs_in(s: str, last: u64, sheet: str, home: bool) -> Vec<book.Area> {
+    let out: Vec<book.Area> = []
+    let i: u64 = 1
+    while i < s.len {
+        let c = s.byte(i)
+        if c == 34 { i += 1; while i < s.len && s.byte(i) != 34 { i += 1 }; i += 1; continue }
+        let from = i
+        if c == 39 { i += 1; while i < s.len && s.byte(i) != 39 { i += 1 }; i += 1 }
+        while i < s.len && (in_word(s.byte(i)) || s.byte(i) == 36 || s.byte(i) == 58 || s.byte(i) == 46 || s.byte(i) == 33) { i += 1 }
+        if i == from { i += 1; continue }
+        if i < s.len && s.byte(i) == 40 { continue }
+        let part: str = s[from..std.num.min(i, s.len)].clone()
+        let mine = home
+        if bang(part) is .Some(k) {
+            let name: str = part[0..k].clone()
+            if name.len > 1 && name.byte(0) == 39 { name = name[1..name.len - 1].clone() }
+            mine = name.eq_ignore_ascii_case(sheet)
+            part = part[k + 1..part.len].clone()
+        }
+        if mine { if read_area(part, last) is .Some(z) { out.push(z) } }
+    }
+    out
+}
+
+fn App.heads(mut a: App, rows: Vec<Slot>, cols: Vec<Slot>, right: i64, foot: i64) {
+    let h = a.p.px(15)
+    let y = a.gy - h
+    let gx = a.gx
+    let z = a.sel
+    let st = a.p.style(0, 11.0)
+    let bold = a.p.style(1, 11.0)
+    a.p.c.rect(0, y, a.gr, h, HEAD)
+    a.p.c.rect(0, a.gy, gx, a.gb - a.gy, HEAD)
+    let all_r = z.r0 == 0 && z.r1 >= a.last_row()
+    let all_c = z.c0 == 0 && z.c1 >= book.MAX_COL
+    a.p.c.clip(gx, y, a.gr - gx, h)
+    for s in cols {
+        let on = s.i >= z.c0 && s.i <= z.c1
+        if on { a.p.c.rect(s.at - 1, y, s.n, h, if all_r { GREEN } else { HEAD_ON }) }
+        let t = calc.col_name(s.i)
+        let f = if on { bold } else { st }
+        let w = a.p.fs.width(f, t)
+        let _ = a.p.fs.draw(mut a.p.c, f, s.at.to_f64() + (s.n.to_f64() - w) / 2.0, y + a.p.px(11), t, if on { if all_r { 0xffffff } else { 0x0b5a2f } } else { 0x444444 })
+        a.p.c.rect(s.at + s.n - 1, y + 2, 1, h - 2, 0xc9c9c9)
+        if on { a.p.c.rect(s.at - 1, a.gy - 2, s.n + 1, 2, GREEN) }
+    }
+    a.p.c.unclip()
+    a.p.c.clip(0, a.gy, gx, a.gb - a.gy)
+    for s in rows {
+        let on = s.i >= z.r0 && s.i <= z.r1
+        if on { a.p.c.rect(0, s.at - 1, gx, s.n, if all_c { GREEN } else { HEAD_ON }) }
+        let t = "${s.i + 1}"
+        let f = if on { bold } else { st }
+        let w = a.p.fs.width(f, t)
+        if s.n > a.p.px(7) { let _ = a.p.fs.draw(mut a.p.c, f, (gx.to_f64() - w) / 2.0, s.at + s.n - std.num.max((s.n - a.p.px(7)) / 2, 2), t, if on { if all_c { 0xffffff } else { 0x0b5a2f } } else { 0x444444 }) }
+        a.p.c.rect(2, s.at + s.n - 1, gx - 2, 1, 0xc9c9c9)
+        if on { a.p.c.rect(gx - 2, s.at - 1, 2, s.n + 1, GREEN) }
+    }
+    a.p.c.unclip()
+    a.p.c.rect(0, a.gy - 1, a.gr, 1, 0xb5b5b5)
+    a.p.c.rect(gx - 1, y, 1, a.gb - y, 0xb5b5b5)
+    // The corner selects everything.
+    let q = a.p.px(8)
+    for i in 0..q { a.p.c.rect(gx - 4 - i, a.gy - 4 - (q - 1 - i), 1, q - i, if all_r && all_c { GREEN } else { 0xb0b0b0 }) }
+    let _ = right + foot
+}

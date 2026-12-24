@@ -1,0 +1,293 @@
+/// Typing in a cell: starting, pointing at references, finishing.
+namespace ui
+
+pub fn App.edit(mut a: App, text: str, typed: bool, bar: bool) {
+    a.leave()
+    a.shut()
+    a.editing = true
+    a.focus = EDIT
+    a.typed = typed
+    a.in_bar = bar
+    a.esh = a.b.active
+    a.pointing = false
+    a.lines[EDIT].set(text)
+}
+
+pub fn App.shut(mut a: App) { a.pop.kind = .None; a.pop.pick = 0xffffffff; a.pop.scroll = 0 }
+
+pub fn App.open_pop(mut a: App, kind: Cmd, x: i64, y: i64) { a.pop = Pop { kind, x, y } }
+
+/// Edits what the cell holds now.
+pub fn App.edit_cell(mut a: App, bar: bool) needs { os.C } {
+    let (sh, r, c) = (a.b.active, a.r, a.c)
+    a.orig = a.b.source(sh, r, c)
+    let s = a.orig.clone()
+    a.edit(s, false, bar)
+}
+
+pub fn App.cancel_edit(mut a: App) {
+    if !a.editing { return }
+    a.editing = false
+    a.focus = GRID
+    a.shut()
+    a.home_sheet()
+}
+
+/// Back to the sheet the edit belongs to.
+fn App.home_sheet(mut a: App) {
+    if a.b.active == a.esh { return }
+    a.b.active = a.esh
+    a.top = 0
+    a.left = 0
+    a.layout()
+    a.reveal(a.r, a.c)
+}
+
+/// Every command that changed cells ends here.
+pub fn App.done(mut a: App) {
+    a.b.finish()
+    a.totals = .None
+    if a.keep_clip { a.keep_clip = false } else { a.clip = .None }
+}
+
+/// Puts the typed text in the cell. False when it is a formula that cannot be read; the edit goes on.
+pub fn App.commit(mut a: App, everywhere: bool) -> bool needs { os.C, std.sys.Fs } {
+    if !a.editing { return true }
+    let text = a.lines[EDIT].s.clone()
+    let sh = a.esh
+    if !a.typed && text == a.orig && !everywhere { a.cancel_edit(); return true }
+    let z = if everywhere { a.b.sheets[sh].used(a.sel) } else { book.Area { r0: a.r, c0: a.c, r1: a.r, c1: a.c } }
+    if everywhere { z.r1 = std.num.max(a.sel.r1, z.r0); z.c1 = std.num.max(a.sel.c1, z.c0); if a.too_many(z) { return false } }
+    a.b.begin(sh, z)
+    let ok = a.b.enter(sh, a.r, a.c, text)
+    // A missing closing bracket is added, as Excel does.
+    let tries: u64 = 0
+    while !ok && tries < 4 && text.starts_with("=") { text = "$text)"; tries += 1; ok = a.b.enter(sh, a.r, a.c, text) }
+    if !ok {
+        a.b.finish()
+        a.note = "This formula cannot be read. Check the brackets, quotes and function names, or press Esc to go back to what the cell had."
+        a.ask = .None
+        a.dlg = .Ok
+        return false
+    }
+    if everywhere {
+        let l = a.b.sheets[sh].look(a.r, a.c)
+        for r in z.r0..z.r1 + 1 { for c in z.c0..z.c1 + 1 {
+            if r == a.r && c == a.c { continue }
+            let v = a.b.carry(sh, a.r, a.c, r.to_i64() - a.r.to_i64(), c.to_i64() - a.c.to_i64())
+            a.b.put(sh, r, c, v)
+            if a.b.fmts[a.b.looks[a.b.sheets[sh].look(r, c).to_u64()].fmt.to_u64()] == "General" { a.b.put_look(sh, r, c, l) }
+        } }
+    }
+    a.cancel_edit()
+    if text.contains("\n") { let l = a.look(); if l.flags & book.WRAP == 0 { a.b.restyle(sh, z, Act { c: .Wrap }, true) } }
+    let l = a.look()
+    if l.flags & book.WRAP != 0 { a.fit_rows(z, false) }
+    a.done()
+    true
+}
+
+pub fn App.too_many(mut a: App, z: book.Area) -> bool {
+    if (z.r1 - z.r0 + 1) * (z.c1 - z.c0 + 1) <= 3000000 { return false }
+    a.say("That is more than 3 million cells at once. Select fewer.")
+    true
+}
+
+/// Is the caret at a place where a click means a reference?
+pub fn App.can_point(a: App) -> bool {
+    if !a.editing || !a.lines[EDIT].s.starts_with("=") { return false }
+    if a.pointing { return true }
+    let l: view Line = a.lines[EDIT]
+    let i = l.lo()
+    while i > 0 && l.s.byte(i - 1) == 32 { i -= 1 }
+    if i == 0 { return false }
+    let c = l.s.byte(i - 1)
+    c == 61 || c == 40 || c == 44 || c == 43 || c == 45 || c == 42 || c == 47 || c == 94 || c == 38 || c == 60 || c == 62 || c == 58 || c == 59
+}
+
+pub fn App.point(mut a: App, r: u64, c: u64, r2: u64, c2: u64) {
+    if !a.pointing { a.from = a.lines[EDIT].lo(); a.lines[EDIT].insert(""); a.pointing = true }
+    a.pr = r
+    a.pc = c
+    a.qr = r2
+    a.qc = c2
+    let z = book.Area { r0: std.num.min(r, r2), c0: std.num.min(c, c2), r1: std.num.max(r, r2), c1: std.num.max(c, c2) }
+    let t = area_name(z, a.last_row())
+    if a.b.active != a.esh { t = "${calc.sheet_ref(a.b.sheets[a.b.active].name)}!$t" }
+    let s = a.lines[EDIT].s.clone()
+    a.lines[EDIT].s = "${s[0..a.from]}$t${s[a.lines[EDIT].at..s.len]}"
+    a.lines[EDIT].at = a.from + t.len
+    a.lines[EDIT].mark = a.lines[EDIT].at
+}
+
+/// Where the function name being typed starts, when there is one.
+fn App.word_start(a: App) -> u64 {
+    let l: view Line = a.lines[EDIT]
+    let i = l.at
+    while i > 0 && in_word(l.s.byte(i - 1)) { i -= 1 }
+    i
+}
+
+/// Function names that fit what is being typed.
+pub fn App.suggest(mut a: App) {
+    if a.pop.kind == .Suggest { a.shut() }
+    if !a.editing || !a.lines[EDIT].s.starts_with("=") || a.lines[EDIT].at != a.lines[EDIT].mark || a.pointing { return }
+    let from = a.word_start()
+    if from == a.lines[EDIT].at || a.lines[EDIT].s.byte(from) < 65 { return }
+    // Inside quotes nothing is a function.
+    let quotes: u64 = 0
+    for i in 0..from { if a.lines[EDIT].s.byte(i) == 34 { quotes += 1 } }
+    if quotes % 2 == 1 { return }
+    let k = a.p.k
+    let (x, y, _, h) = a.box_of(book.Area { r0: a.r, c0: a.c, r1: a.r, c1: a.c })
+    a.open_pop(.Suggest, if a.in_bar || h == 0 { 180 } else { (x.to_f64() / k).to_i64() }, if a.in_bar || h == 0 { 118 } else { ((y + h).to_f64() / k).to_i64() + 3 })
+    if a.items(.Suggest).len() == 0 { a.shut() } else { a.pop.pick = 0 }
+}
+
+pub fn App.take_suggestion(mut a: App, i: u64) {
+    let from = a.word_start()
+    a.lines[EDIT].mark = from
+    a.lines[EDIT].insert("${calc.FUNCS[i]}(")
+    a.shut()
+}
+
+/// F4: A1, $A$1, A$1, $A1 in turn for the reference at the caret.
+pub fn App.fix_ref(mut a: App) {
+    let l: view Line = a.lines[EDIT]
+    let s = l.s.clone()
+    let from = l.at
+    let to = l.at
+    while from > 0 && (in_word(s.byte(from - 1)) || s.byte(from - 1) == 36) { from -= 1 }
+    while to < s.len && (in_word(s.byte(to)) || s.byte(to) == 36) { to += 1 }
+    let part: str = s[from..to].clone()
+    if !s.starts_with("=") || read_area(part, a.last_row()) is .None { return }
+    let bare = std.text.replace(part, "$$", "")
+    let n: u64 = 0
+    while n < bare.len && bare.byte(n) > 57 { n += 1 }
+    let col = part.starts_with("$$")
+    let row = part[1..part.len].contains("$$")
+    // A1, then both fixed, then the row, then the column.
+    let c = col == row && !col || !col && row
+    let r = col == row
+    if col && row { c = false }
+    let next = "${if c { "$$" } else { "" }}${bare[0..n]}${if r { "$$" } else { "" }}${bare[n..bare.len]}"
+    a.lines[EDIT].mark = from
+    a.lines[EDIT].at = to
+    a.lines[EDIT].insert(next)
+}
+
+/// The caret one line up or down in a cell with line breaks.
+fn Line.vertical(mut l: Line, down: bool, keep: bool) {
+    let from = l.at
+    while from > 0 && l.s.byte(from - 1) != 10 { from -= 1 }
+    let off = l.at - from
+    let end = std.bytes.find_byte(l.s, l.at, l.s.len, 10)
+    if down {
+        if end >= l.s.len { l.at = l.s.len } else {
+            let stop = std.bytes.find_byte(l.s, end + 1, l.s.len, 10)
+            l.at = std.text.floor_char_boundary(l.s, std.num.min(end + 1 + off, stop))
+        }
+    } else if from == 0 { l.at = 0 } else {
+        let up = from - 1
+        while up > 0 && l.s.byte(up - 1) != 10 { up -= 1 }
+        l.at = std.text.floor_char_boundary(l.s, std.num.min(up + off, from - 1))
+    }
+    if !keep { l.mark = l.at }
+}
+
+pub fn App.edit_key(mut a: App, sym: u32, ch: u32, m: x11.Mods) needs { os.C, std.sys.Fs } {
+    let listed = a.pop.kind == .Suggest
+    match sym {
+        0xff1b => { if listed { a.shut() } else { a.cancel_edit() }; return }
+        0xff0d => {
+            if m.alt { a.pointing = false; a.lines[EDIT].insert("\n"); return }
+            if a.commit(m.ctrl) && !m.ctrl { a.walk(true, m.shift) }
+            return
+        }
+        0xff09 | 0xfe20 => {
+            if listed { let v = a.items(.Suggest); if a.pop.pick < v.len() { a.take_suggestion(v[a.pop.pick].act.n); return } }
+            if a.commit(false) { a.walk(false, m.shift || sym == 0xfe20) }
+            return
+        }
+        0xffc1 => { a.fix_ref(); return }
+        0xffbf => { a.typed = !a.typed; a.pointing = false; return }
+        0xff51 | 0xff52 | 0xff53 | 0xff54 => {
+            let dr: i64 = if sym == 0xff52 { -1 } else if sym == 0xff54 { 1 } else { 0 }
+            let dc: i64 = if sym == 0xff51 { -1 } else if sym == 0xff53 { 1 } else { 0 }
+            if listed && dr != 0 {
+                let n = a.items(.Suggest).len()
+                a.pop.pick = if dr > 0 { (a.pop.pick + 1) % n } else { (a.pop.pick + n - 1) % n }
+                return
+            }
+            if a.typed && a.can_point() {
+                let (r, c) = if a.pointing { (a.qr, a.qc) } else { (a.r, a.c) }
+                let to = if m.ctrl { a.jump(r, c, dr, dc) } else { (if dr == 0 { r } else { a.step_row(r, dr > 0) }, if dc == 0 { c } else { a.step_col(c, dc > 0) }) }
+                if m.shift && a.pointing { let (pr, pc) = (a.pr, a.pc); a.point(pr, pc, to.0, to.1) } else { a.point(to.0, to.1, to.0, to.1) }
+                a.reveal(to.0, to.1)
+                return
+            }
+            if a.typed && !a.in_bar { if a.commit(false) { a.move_by(dr, dc, m.shift, m.ctrl) }; return }
+            if dr != 0 { a.lines[EDIT].vertical(dr > 0, m.shift); return }
+        }
+        _ => {}
+    }
+    a.pointing = false
+    if a.lines[EDIT].key(sym, ch, m) { if sym == 0xff08 || (ch >= 32 && sym < 0xff00 || sym >= 0x1000000) { a.suggest() } else if listed { a.shut() } }
+}
+
+/// The cell being edited, drawn over the grid and as wide as its text needs.
+pub fn App.editor(mut a: App) needs { std.sys.Fs } {
+    if !a.editing || a.b.active != a.esh { return }
+    let own = a.b.sheets[a.esh].merge_at(a.r, a.c) ?? book.Area { r0: a.r, c0: a.c, r1: a.r, c1: a.c }
+    let (x, y, w, h) = a.box_of(own)
+    if w == 0 { return }
+    let l = a.look()
+    let z = a.z()
+    let st = a.style(l, z)
+    let need: i64 = 0
+    let lines: i64 = 0
+    for s in a.lines[EDIT].s.split("\n") { need = std.num.max(need, a.p.fs.width(st, s).to_i64() + a.p.px(10)); lines += 1 }
+    for s in a.cols { if s.at >= x + w && w < need { w = s.at + s.n - x } }
+    w = std.num.min(w, a.gr - x)
+    h = std.num.min(std.num.max(h, lines * a.p.line_px(st) + 2), a.gb - y)
+    a.p.c.rect(x - 2, y - 2, w + 3, h + 3, GREEN)
+    a.p.c.rect(x, y, w - 1, h - 1, if l.fill == book.NONE { 0xffffff } else { l.fill })
+    let on = !a.in_bar && a.focus == EDIT
+    let color = if l.color == book.NONE { 0 } else { l.color }
+    // The text keeps the place it has in the cell.
+    a.p.write(a.lines[EDIT], x - a.p.px(1), y, w, h - 1, st, EDIT, on, color)
+}
+
+test "pointing, suggestions and fixing references" {
+    provide { std.Unsafe, os.C, std.sys.Host } {
+        let a = App.new(Pen { c: gfx.Canvas.new(1366, 700) }, book.fresh())
+        let no = x11.Mods { shift: false, ctrl: false, alt: false }
+        a.layout()
+        for r in 0..3u64 { assert a.b.enter(0, r, 0, "${r + 1}") }
+        a.go(3, 0)
+        a.edit("=", true, false)
+        for c in "su".chars() { a.edit_key(c, c, no) }
+        assert a.pop.kind == .Suggest
+        a.edit_key(0xff54, 0, no)
+        a.edit_key(0xff52, 0, no)
+        a.edit_key(0xff09, 9, no)
+        assert a.lines[EDIT].s == "=SUM("
+        a.edit_key(0xff52, 0, no)
+        assert a.lines[EDIT].s == "=SUM(A3"
+        a.edit_key(0xff52, 0, x11.Mods { shift: true, ..no })
+        a.edit_key(0xff52, 0, x11.Mods { shift: true, ..no })
+        assert a.lines[EDIT].s == "=SUM(A1:A3"
+        a.edit_key(0xff0d, 13, no)
+        assert !a.editing && a.r == 4
+        assert a.b.source(0, 3, 0) == "=SUM(A1:A3)" && a.b.show(0, 3, 0).text == "6"
+        a.edit("=B2", true, false)
+        a.fix_ref()
+        assert a.lines[EDIT].s == "=$$B$$2"
+        a.fix_ref()
+        assert a.lines[EDIT].s == "=B$$2"
+        a.fix_ref()
+        assert a.lines[EDIT].s == "=$$B2"
+        a.fix_ref()
+        assert a.lines[EDIT].s == "=B2"
+    }
+}

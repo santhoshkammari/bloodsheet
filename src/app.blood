@@ -1,0 +1,515 @@
+/// The window's state, and moving around in a sheet.
+namespace ui
+
+pub const EDIT: u64 = 0
+pub const NAME: u64 = 1
+pub const QUERY: u64 = 2
+pub const FIND: u64 = 3
+pub const SWAP: u64 = 4
+pub const PATH: u64 = 5
+pub const TAB: u64 = 6
+pub const GRID: u64 = 255
+
+/// A row or column on screen: its index, and its place and size in pixels.
+@derive(Copy)
+pub struct Slot { i: u64, at: i64, n: i64 }
+
+pub enum Drag { None, Cells, Rows, Cols, WideCol, TallRow, VBar, HBar, FillTo, Text, Point }
+
+/// An open menu. `kind` says which list it shows.
+@derive(Copy)
+pub struct Pop { kind: Cmd, x: i64, y: i64, w: i64 = 190, scroll: u64 = 0, pick: u64 = 0xffffffff, n: u64 = 0 }
+
+/// Cells copied or cut inside the app.
+pub struct Clip { sheet: u64, a: book.Area, cut: bool }
+
+/// Totals of the selection, worked out in slices.
+@derive(Copy)
+pub struct Totals { a: book.Area, sheet: u64, r: u64, count: u64 = 0, nums: u64 = 0, sum: f64 = 0.0, lo: f64 = 0.0, hi: f64 = 0.0, done: bool = false }
+
+/// A search or a replace-all under way.
+pub struct Hunt { what: str, line: u64, c: u64, left: u64, back: bool, swap: bool, a: book.Area, n: u64 = 0 }
+
+pub struct Entry { name: str, dir: bool }
+
+pub struct App {
+    p: Pen
+    b: book.Book
+    path: str = ""
+    name: str = "Book1"
+    dir: str = ""
+    home: str = ""
+    // The active cell, the moving end of the selection, and the selection itself.
+    r: u64 = 0
+    c: u64 = 0
+    er: u64 = 0
+    ec: u64 = 0
+    sel: book.Area = book.Area { r0: 0, c0: 0, r1: 0, c1: 0 }
+    top: u64 = 0
+    left: u64 = 0
+    zoom: i64 = 100
+    rows: Vec<Slot> = []
+    cols: Vec<Slot> = []
+    /// How many of the rows and columns on screen are frozen.
+    frozen_r: u64 = 0
+    frozen_c: u64 = 0
+    gx: i64 = 0
+    gy: i64 = 0
+    gr: i64 = 0
+    gb: i64 = 0
+    focus: u64 = 255
+    lines: Vec<Line> = []
+    // The edit in progress: where it goes, and how it was started.
+    editing: bool = false
+    in_bar: bool = false
+    typed: bool = false
+    esh: u64 = 0
+    // The reference being pointed at while a formula is typed.
+    from: u64 = 0
+    pointing: bool = false
+    pr: u64 = 0
+    pc: u64 = 0
+    qr: u64 = 0
+    qc: u64 = 0
+    tab: Cmd = .Home
+    pop: Pop = Pop { kind: .None, x: 0, y: 0 }
+    pop_hits: u64 = 0
+    dlg: Cmd = .None
+    dlg_swap: bool = false
+    note: str = ""
+    ask: Cmd = .None
+    /// Where the last pressed button ends, for the menu under it.
+    under_x: i64 = 0
+    under_y: i64 = 0
+    /// The text an edit started from.
+    orig: str = ""
+    /// The cells the format painter copies from.
+    brush_at: Option<Clip> = .None
+    /// Opening or saving that waits until the window says so.
+    later: Cmd = .None
+    /// Milliseconds since the app started, set before every event.
+    ms: i64 = 0
+    hot: u64 = 0
+    keep_clip: bool = false
+    /// The clipboard still holds what was copied here.
+    owns: bool = false
+    /// The last press was the second one at its place.
+    twice: bool = false
+    rest_at: i64 = 0
+    press_x: i64 = 0
+    press_y: i64 = 0
+    /// What to do once unsaved changes are dealt with.
+    then: Cmd = .None
+    want: str = ""
+    list: Vec<Entry> = []
+    list_at: u64 = 0
+    list_pick: u64 = 0xffffffff
+    drag: Drag = .None
+    grab: i64 = 0
+    grab_i: u64 = 0
+    fill_to: book.Area = book.Area { r0: 0, c0: 0, r1: 0, c1: 0 }
+    clip: Option<Clip> = .None
+    toast: str = ""
+    toast_until: i64 = 0
+    totals: Option<Totals> = .None
+    hunt: Option<Hunt> = .None
+    match_case: bool = false
+    whole: bool = false
+    values: Vec<(str, bool)> = []
+    last_fill: u32 = 0xffff00
+    last_color: u32 = 0xff0000
+    last_border: u64 = 1
+    last_click: u32 = 0
+    tip: bool = false
+    bar_tall: bool = false
+    tab_first: u64 = 0
+    // What the event loop does for the window after an event.
+    pointer: u8 = 0
+    offer: Option<str> = .None
+    ask_paste: bool = false
+    paste_how: Cmd = .Paste
+    quit: bool = false
+    /// The save box is asked for; it opens after the event.
+    then_name: bool = false
+    /// The user has agreed to what saving leaves out.
+    warned: bool = false
+    /// Modifier keys at the last event, and the size of the row or column being dragged before the drag.
+    held: x11.Mods = x11.Mods { shift: false, ctrl: false, alt: false }
+    sized: u64 = 0
+    /// First face of each workbook font, the font files on this machine, and whether the spare ones are in.
+    fonts: Vec<u64> = []
+    files: Vec<(str, str)> = []
+    spares: bool = false
+}
+
+pub fn App.new(move p: Pen, move b: book.Book) -> App {
+    let a = App { p, b }
+    for _ in 0..7 { a.lines.push(Line {}) }
+    a.select(0, 0, 0, 0)
+    a
+}
+
+@inline pub fn App.sheet(a: App) -> view book.Sheet { a.b.sheets[a.b.active] }
+
+/// The last row that can be reached.
+pub fn App.last_row(a: App) -> u64 { std.num.max(book.MAX_ROW, a.b.sheets[a.b.active].rows().saturating_sub(1)) }
+
+pub fn App.look(a: App) -> book.Look { a.b.looks[a.b.sheets[a.b.active].look(a.r, a.c).to_u64()] }
+
+pub fn App.say(mut a: App, move s: str) { a.toast = move s; a.toast_until = a.ms + 4000 }
+
+/// Pixels per workbook pixel.
+@inline pub fn App.z(a: App) -> f64 { a.zoom.to_f64() * 0.0075 * a.p.k }
+
+fn scaled(n: u64, z: f64) -> i64 { if n == 0 { 0 } else { std.num.max((n.to_f64() * z).round().to_i64(), 2) } }
+pub fn App.col_w(a: App, c: u64) -> i64 { scaled(a.b.sheets[a.b.active].col_px(c), a.z()) }
+pub fn App.row_h(a: App, r: u64) -> i64 { scaled(a.b.sheets[a.b.active].row_px(r), a.z()) }
+
+/// Works out which rows and columns are on screen.
+pub fn App.layout(mut a: App) {
+    let p = a.p.k
+    let h = a.p.h()
+    a.gy = a.p.px(if a.bar_tall { 180 } else { 140 })
+    a.gr = a.p.c.w - a.p.px(11)
+    a.gb = a.p.px(h - 50)
+    let rows: Vec<Slot> = []
+    let cols: Vec<Slot> = []
+    let sh = a.b.active
+    let fr = a.b.sheets[sh].shape.freeze_rows
+    let fc = a.b.sheets[sh].shape.freeze_cols
+    let last = a.last_row()
+    let y = a.gy
+    let i: u64 = 0
+    let lines = a.b.sheets[sh].lines() + last - a.b.sheets[sh].rows().saturating_sub(1)
+    while i < lines && y < a.gb {
+        let r = a.b.sheets[sh].line(i)
+        if r >= fr { break }
+        let n = a.row_h(r)
+        if n > 0 { rows.push(Slot { i: r, at: y, n }); y += n }
+        i += 1
+    }
+    a.frozen_r = rows.len()
+    a.top = std.num.max(a.top, a.b.sheets[sh].line_of(fr))
+    i = a.top
+    while i < lines && y < a.gb {
+        let r = a.b.sheets[sh].line(i)
+        let n = a.row_h(r)
+        if n > 0 { rows.push(Slot { i: r, at: y, n }); y += n }
+        i += 1
+    }
+    // The row numbers need more room further down.
+    let widest = if rows.len() > 0 { rows[rows.len() - 1].i + 1 } else { 1 }
+    let digits: i64 = 0
+    while widest > 0 { digits += 1; widest /= 10 }
+    a.gx = (std.num.max(32, digits * 6 + 8).to_f64() * p).round().to_i64()
+    let x = a.gx
+    let c: u64 = 0
+    while c < fc && x < a.gr { let n = a.col_w(c); if n > 0 { cols.push(Slot { i: c, at: x, n }); x += n }; c += 1 }
+    a.frozen_c = cols.len()
+    a.left = std.num.max(a.left, fc)
+    c = a.left
+    while c <= book.MAX_COL && x < a.gr { let n = a.col_w(c); if n > 0 { cols.push(Slot { i: c, at: x, n }); x += n }; c += 1 }
+    a.rows = move rows
+    a.cols = move cols
+}
+
+/// The slot a pixel falls in, or the nearest one.
+fn near(v: Vec<Slot>, at: i64) -> u64 {
+    for i in 0..v.len() { if at < v[i].at + v[i].n { return i } }
+    v.len().saturating_sub(1)
+}
+pub fn App.cell_at(a: App, x: i64, y: i64) -> (u64, u64) {
+    if a.rows.len() == 0 || a.cols.len() == 0 { return (a.r, a.c) }
+    (a.rows[near(a.rows, y)].i, a.cols[near(a.cols, x)].i)
+}
+
+/// Pixels an area covers on screen: x, y, width, height; empty when it is out of view.
+pub fn App.box_of(a: App, z: book.Area) -> (i64, i64, i64, i64) {
+    let x0: i64 = 1 << 40
+    let x1: i64 = 0
+    let y0: i64 = 1 << 40
+    let y1: i64 = 0
+    for s in a.cols { if s.i >= z.c0 && s.i <= z.c1 { x0 = std.num.min(x0, s.at); x1 = std.num.max(x1, s.at + s.n) } }
+    for s in a.rows { if s.i >= z.r0 && s.i <= z.r1 { y0 = std.num.min(y0, s.at); y1 = std.num.max(y1, s.at + s.n) } }
+    if x0 >= x1 || y0 >= y1 { (0, 0, 0, 0) } else { (x0, y0, x1 - x0, y1 - y0) }
+}
+
+/// Selects from the active cell to another one, taking in merged cells whole.
+pub fn App.select(mut a: App, r: u64, c: u64, er: u64, ec: u64) {
+    a.r = r
+    a.c = c
+    a.er = er
+    a.ec = ec
+    let z = book.Area { r0: std.num.min(r, er), c0: std.num.min(c, ec), r1: std.num.max(r, er), c1: std.num.max(c, ec) }
+    let again = true
+    while again {
+        again = false
+        for m in a.b.sheets[a.b.active].shape.merges {
+            if !m.meets(z) || (m.r0 >= z.r0 && m.r1 <= z.r1 && m.c0 >= z.c0 && m.c1 <= z.c1) { continue }
+            z = book.Area { r0: std.num.min(z.r0, m.r0), c0: std.num.min(z.c0, m.c0), r1: std.num.max(z.r1, m.r1), c1: std.num.max(z.c1, m.c1) }
+            again = true
+        }
+    }
+    a.sel = z
+    a.lines[NAME].set("${calc.col_name(c)}${r + 1}")
+}
+
+pub fn App.go(mut a: App, r: u64, c: u64) {
+    let m = a.b.sheets[a.b.active].merge_at(r, c)
+    if m is .Some(z) { a.select(z.r0, z.c0, z.r0, z.c0) } else { a.select(r, c, r, c) }
+    a.reveal(a.r, a.c)
+}
+
+/// Scrolls just enough to bring a cell into view.
+pub fn App.reveal(mut a: App, r: u64, c: u64) {
+    let sh = a.b.active
+    if r >= a.b.sheets[sh].shape.freeze_rows {
+        let at = a.b.sheets[sh].line_of(r)
+        let from = if a.frozen_r > 0 { a.rows[a.frozen_r - 1].at + a.rows[a.frozen_r - 1].n } else { a.gy }
+        let room = a.gb - from - a.row_h(r)
+        if at < a.top { a.top = at } else {
+            let i = at
+            while i > a.top && i > 0 {
+                room -= a.row_h(a.b.sheets[sh].line(i - 1))
+                if room < 0 { a.top = i; break }
+                i -= 1
+            }
+        }
+    }
+    if c >= a.b.sheets[sh].shape.freeze_cols {
+        let from = if a.frozen_c > 0 { a.cols[a.frozen_c - 1].at + a.cols[a.frozen_c - 1].n } else { a.gx }
+        let room = a.gr - from - a.col_w(c)
+        if c < a.left { a.left = c } else {
+            let i = c
+            while i > a.left && i > 0 {
+                room -= a.col_w(i - 1)
+                if room < 0 { a.left = i; break }
+                i -= 1
+            }
+        }
+    }
+}
+
+pub fn App.blank(mut a: App, r: u64, c: u64) -> bool needs { os.C } {
+    let sh = a.b.active
+    let v = a.b.sheets[sh].at(r, c)
+    if v == book.FILE_ { let pr = a.b.sheets[sh].row(r); let pc = a.b.sheets[sh].col(c); return a.b.sheets[sh].file[0].raw(pr, pc).len() == 0 }
+    v == cell.EMPTY
+}
+
+/// One visible row or column further; stays put at the edge.
+fn App.step_row(a: App, r: u64, down: bool) -> u64 {
+    let sh = a.b.active
+    let last = a.last_row()
+    let i = a.b.sheets[sh].line_of(r)
+    loop {
+        if down { i += 1 } else { if i == 0 { return r }; i -= 1 }
+        let to = a.b.sheets[sh].line(i)
+        if to > last { return r }
+        if a.b.sheets[sh].row_px(to) > 0 { return to }
+    }
+}
+fn App.step_col(a: App, c: u64, right: bool) -> u64 {
+    let i = c
+    loop {
+        if right { if i >= book.MAX_COL { return c }; i += 1 } else { if i == 0 { return c }; i -= 1 }
+        if a.b.sheets[a.b.active].col_px(i) > 0 { return i }
+    }
+}
+
+/// Where Ctrl and an arrow lead: the edge of a filled run, or the next filled cell.
+fn App.jump(mut a: App, r0: u64, c0: u64, dr: i64, dc: i64) -> (u64, u64) needs { os.C } {
+    let r = r0
+    let c = c0
+    let sh = a.b.active
+    if dr > 0 { a.b.sheets[sh].finish_reading() }
+    let rows = a.b.sheets[sh].rows()
+    let cols = a.b.sheets[sh].width()
+    let run = false
+    let first = true
+    loop {
+        let nr = if dr == 0 { r } else { a.step_row(r, dr > 0) }
+        let nc = if dc == 0 { c } else { a.step_col(c, dc > 0) }
+        if nr == r && nc == c { return (r, c) }
+        // Past the last cell nothing stops before the edge of the sheet.
+        if dr > 0 && r + 1 >= rows { return if run && !first { (r, c) } else { (a.last_row(), c) } }
+        if dc > 0 && c + 1 >= cols { return if run && !first { (r, c) } else { (r, book.MAX_COL) } }
+        let here = a.blank(r, c)
+        let next = a.blank(nr, nc)
+        if first { run = !here && !next }
+        if run && next { return (r, c) }
+        r = nr
+        c = nc
+        if !run && !next { return (r, c) }
+        first = false
+    }
+}
+
+pub fn App.move_by(mut a: App, dr: i64, dc: i64, extend: bool, far: bool) needs { os.C } {
+    let r = if extend { a.er } else { a.r }
+    let c = if extend { a.ec } else { a.c }
+    if !extend {
+        // Leave a merged cell by its far edge.
+        if a.b.sheets[a.b.active].merge_at(r, c) is .Some(m) { if dr > 0 { r = m.r1 }; if dc > 0 { c = m.c1 } }
+    }
+    let to = if far { a.jump(r, c, dr, dc) } else { (if dr == 0 { r } else { a.step_row(r, dr > 0) }, if dc == 0 { c } else { a.step_col(c, dc > 0) }) }
+    if extend { a.select(a.r, a.c, to.0, to.1); a.reveal(to.0, to.1) } else { a.go(to.0, to.1) }
+}
+
+pub fn App.page(mut a: App, down: bool, extend: bool) {
+    let n = std.num.max(a.rows.len().saturating_sub(a.frozen_r + 1), 1)
+    let sh = a.b.active
+    let r = if extend { a.er } else { a.r }
+    let i = a.b.sheets[sh].line_of(r)
+    let to = std.num.min(a.b.sheets[sh].line(if down { i + n } else { i.saturating_sub(n) }), a.last_row())
+    a.top = if down { std.num.min(a.top + n, a.last_row()) } else { a.top.saturating_sub(n) }
+    if extend { a.select(a.r, a.c, to, a.ec); a.reveal(to, a.ec) } else { a.go(to, a.c) }
+}
+
+/// Enter and Tab walk inside a larger selection.
+pub fn App.walk(mut a: App, down: bool, back: bool) needs { os.C } {
+    let z = a.sel
+    let merged = a.b.sheets[a.b.active].merge_at(a.r, a.c) is .Some(m) && m == z
+    if z.one() || merged { a.move_by(if !down { 0 } else if back { -1 } else { 1 }, if down { 0 } else if back { -1 } else { 1 }, false, false); return }
+    let r = a.r
+    let c = a.c
+    if down {
+        if back { if r > z.r0 { r = a.step_row(r, false) } else { r = z.r1; c = if c > z.c0 { c - 1 } else { z.c1 } } }
+        else if r < z.r1 { r = a.step_row(r, true) } else { r = z.r0; c = if c < z.c1 { c + 1 } else { z.c0 } }
+    } else {
+        if back { if c > z.c0 { c = a.step_col(c, false) } else { c = z.c1; r = if r > z.r0 { r - 1 } else { z.r1 } } }
+        else if c < z.c1 { c = a.step_col(c, true) } else { c = z.c0; r = if r < z.r1 { r + 1 } else { z.r0 } }
+    }
+    a.r = r
+    a.c = c
+    a.lines[NAME].set("${calc.col_name(c)}${r + 1}")
+    a.reveal(r, c)
+}
+
+/// The block of filled cells around the active cell.
+pub fn App.region(mut a: App) -> book.Area needs { os.C } {
+    let sh = a.b.active
+    if a.b.sheets[sh].file.len() > 0 { a.b.sheets[sh].finish_reading(); return a.b.sheets[sh].used(book.Area { r0: 0, c0: 0, r1: a.last_row(), c1: book.MAX_COL }) }
+    let z = book.Area { r0: a.r, c0: a.c, r1: a.r, c1: a.c }
+    let rows = a.b.sheets[sh].rows()
+    let cols = a.b.sheets[sh].width()
+    loop {
+        let grew = false
+        let lo = z.c0.saturating_sub(1)
+        let hi = std.num.min(z.c1 + 1, cols.saturating_sub(1))
+        while z.r0 > 0 && a.filled(z.r0 - 1, z.r0 - 1, lo, hi) { z.r0 -= 1; grew = true }
+        while z.r1 + 1 < rows && a.filled(z.r1 + 1, z.r1 + 1, lo, hi) { z.r1 += 1; grew = true }
+        let up = z.r0.saturating_sub(1)
+        let dn = std.num.min(z.r1 + 1, rows.saturating_sub(1))
+        while z.c0 > 0 && a.filled(up, dn, z.c0 - 1, z.c0 - 1) { z.c0 -= 1; grew = true }
+        while z.c1 + 1 < cols && a.filled(up, dn, z.c1 + 1, z.c1 + 1) { z.c1 += 1; grew = true }
+        if !grew { return z }
+    }
+}
+
+fn App.filled(mut a: App, r0: u64, r1: u64, c0: u64, c1: u64) -> bool needs { os.C } {
+    for r in r0..r1 + 1 { for c in c0..c1 + 1 { if !a.blank(r, c) { return true } } }
+    false
+}
+
+/// "B4", "B4:C9", "Sheet2!A1", "C:C", "7:9" or a defined name.
+pub fn App.go_to(mut a: App, text0: str) -> bool {
+    let text = std.text.trim(text0).clone()
+    if text.len == 0 { return false }
+    for i in 0..a.b.names.len() {
+        if a.b.names[i].0.eq_ignore_ascii_case(text) { let t = a.b.name_text(i); if t != text { return a.go_to(t) } }
+    }
+    let part = text.clone()
+    if bang(text) is .Some(i) {
+        let s: str = text[0..i].clone()
+        if s.len > 1 && s.byte(0) == 39 { s = s[1..s.len - 1].clone() }
+        let to: u64 = 0xffffffff
+        for k in 0..a.b.sheets.len() { if a.b.sheets[k].name.eq_ignore_ascii_case(s) { to = k } }
+        if to == 0xffffffff { return false }
+        a.show_sheet(to)
+        part = text[i + 1..text.len].clone()
+    }
+    let z = read_area(part, a.last_row()) ?? { return false }
+    a.select(z.r0, z.c0, z.r1, z.c1)
+    a.reveal(z.r0, z.c0)
+    true
+}
+
+/// Where the sheet name of a reference ends.
+fn bang(s: str) -> Option<u64> { .Some(s.rfind("!") ?? { return .None }) }
+
+/// Reads an area such as "$B$4:C9".
+pub fn read_area(s: str, last: u64) -> Option<book.Area> {
+    let ends: Vec<(u64, u64)> = []
+    for part in s.split(":") {
+        let col: u64 = 0
+        let row: u64 = 0
+        let raw: [u8] = part
+        for b in raw {
+            if b == 36 { continue }
+            let u = if b >= 97 && b <= 122 { b - 32 } else { b }
+            if u >= 65 && u <= 90 && row == 0 { col = col * 26 + (u - 64).to_u64() }
+            else if u >= 48 && u <= 57 && row < 1000000000 { row = row * 10 + (u - 48).to_u64() }
+            else { return .None }
+            if col > book.MAX_COL + 1 { return .None }
+        }
+        if (row == 0 && col == 0) || row > last + 1 { return .None }
+        ends.push((row, col))
+    }
+    if ends.len() == 0 || ends.len() > 2 { return .None }
+    let x = ends[0]
+    let y = ends[ends.len() - 1]
+    if ends.len() == 1 && (x.0 == 0 || x.1 == 0) { return .None }
+    if (x.0 == 0) != (y.0 == 0) || (x.1 == 0) != (y.1 == 0) { return .None }
+    let r0 = if x.0 == 0 { 0 } else { std.num.min(x.0, y.0) - 1 }
+    let r1 = if x.0 == 0 { last } else { std.num.max(x.0, y.0) - 1 }
+    let c0 = if x.1 == 0 { 0 } else { std.num.min(x.1, y.1) - 1 }
+    let c1 = if x.1 == 0 { book.MAX_COL } else { std.num.max(x.1, y.1) - 1 }
+    .Some(book.Area { r0, c0, r1, c1 })
+}
+
+pub fn area_name(z: book.Area, last: u64) -> str {
+    if z.r0 == 0 && z.r1 >= last { return "${calc.col_name(z.c0)}:${calc.col_name(z.c1)}" }
+    if z.c0 == 0 && z.c1 >= book.MAX_COL { return "${z.r0 + 1}:${z.r1 + 1}" }
+    let x = "${calc.col_name(z.c0)}${z.r0 + 1}"
+    if z.one() { x } else { "$x:${calc.col_name(z.c1)}${z.r1 + 1}" }
+}
+
+pub fn App.show_sheet(mut a: App, to: u64) {
+    if to >= a.b.sheets.len() || to == a.b.active { return }
+    a.b.active = to
+    a.top = 0
+    a.left = 0
+    a.layout()
+    a.select(0, 0, 0, 0)
+}
+
+test "areas are read and named" {
+    assert (read_area("$$b$$4:C9", 1048575) ?? book.Area { r0: 0, c0: 0, r1: 0, c1: 0 }) == book.Area { r0: 3, c0: 1, r1: 8, c1: 2 }
+    assert (read_area("C:C", 1048575) ?? book.Area { r0: 9, c0: 0, r1: 0, c1: 0 }) == book.Area { r0: 0, c0: 2, r1: 1048575, c1: 2 }
+    assert read_area("C", 1048575) is .None
+    assert read_area("total", 1048575) is .None
+    assert area_name(book.Area { r0: 0, c0: 2, r1: 1048575, c1: 3 }, 1048575) == "C:D"
+}
+
+test "moving, jumping and scrolling" {
+    provide { std.Unsafe, os.C } {
+        let a = App.new(Pen { c: gfx.Canvas.new(1366, 700) }, book.fresh())
+        for r in [0u64, 1, 2, 6] { assert a.b.enter(0, r, 0, "x") }
+        a.layout()
+        a.move_by(1, 0, false, true)
+        assert a.r == 2
+        a.move_by(1, 0, false, true)
+        assert a.r == 6
+        a.move_by(1, 0, false, true)
+        assert a.r == 1048575
+        a.layout()
+        assert a.rows[a.rows.len() - 1].i == 1048575 || a.top > 1048000
+        a.move_by(-1, 0, true, true)
+        assert a.sel.r0 == 6 && a.r == 1048575
+        a.go(0, 0)
+        assert a.top == 0
+        let z = a.region()
+        assert z.r1 == 2 && z.c1 == 0
+    }
+}

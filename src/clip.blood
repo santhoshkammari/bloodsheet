@@ -1,0 +1,311 @@
+/// Copying, pasting and filling cells.
+namespace ui
+
+/// The rows of an area that a filter leaves on screen.
+fn App.seen(a: App, sh: u64, z: book.Area) -> Vec<u64> {
+    let v: Vec<u64> = []
+    let i = a.b.sheets[sh].line_of(z.r0)
+    loop { let r = a.b.sheets[sh].line(i); if r > z.r1 { break }; v.push(r); i += 1 }
+    v
+}
+
+pub fn App.copy_cells(mut a: App, cut: bool) needs { os.C } {
+    let sh = a.b.active
+    a.b.sheets[sh].finish_reading()
+    let z = a.b.sheets[sh].used(a.sel)
+    if z.r0 > z.r1 || z.c0 > z.c1 { z = book.Area { r0: a.r, c0: a.c, r1: a.r, c1: a.c } }
+    if a.too_many(z) { return }
+    let out: Vec<u8> = []
+    for r in a.seen(sh, z) {
+        for c in z.c0..z.c1 + 1 { if c > z.c0 { out.push(9) }; csv.push_field(mut out, a.b.show(sh, r, c).text, 9) }
+        out.push(10)
+    }
+    if z.one() && out.len() > 0 { out.truncate(out.len() - 1) }
+    if out.len() > 16000000 { a.say("Copied. Other apps can take at most 16 MB, so paste it here.") }
+    a.offer = .Some(std.text.from_utf8_lossy(out))
+    a.clip = .Some(Clip { sheet: sh, a: z, cut })
+}
+
+/// Pastes cells copied here, repeated when the selection is a multiple of them.
+pub fn App.paste_own(mut a: App, k: Clip, how: Cmd) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    let from = a.seen(k.sheet, k.a)
+    let h = from.len()
+    let w = k.a.c1 - k.a.c0 + 1
+    if h == 0 { return }
+    let z = a.sel
+    let (sr, sc) = (z.r1 - z.r0 + 1, z.c1 - z.c0 + 1)
+    let down = if !k.cut && sr % h == 0 && sr <= book.MAX_ROW { sr / h } else { 1 }
+    let over = if !k.cut && sc % w == 0 && sc <= book.MAX_COL { sc / w } else { 1 }
+    let to = book.Area { r0: z.r0, c0: z.c0, r1: z.r0 + h * down - 1, c1: z.c0 + w * over - 1 }
+    if to.r1 > a.last_row() || to.c1 > book.MAX_COL { a.say("The copied cells do not fit here."); return }
+    if a.too_many(to) { return }
+    let cells: Vec<(u64, u16)> = []
+    for r in from { for c in k.a.c0..k.a.c1 + 1 {
+        let v = a.b.sheets[k.sheet].at(r, c)
+        if v == book.FILE_ || (how == .PasteValues && cell.kind(v) == cell.CALC) { v = a.b.pack(a.b.value(k.sheet, r, c)) }
+        cells.push((v, a.b.sheets[k.sheet].look(r, c)))
+    } }
+    a.b.begin(sh, to)
+    if k.cut { a.move_cells(k, to, cells); return }
+    let r = to.r0
+    while r <= to.r1 {
+        let i = (r - to.r0) % h
+        for c in to.c0..to.c1 + 1 {
+            let j = (c - to.c0) % w
+            let q = cells[i * w + j]
+            if how != .PasteLooks {
+                let v = q.0
+                if cell.kind(v) == cell.CALC { v = cell.calc(a.b.copy_formula(cell.payload(v), sh, r.to_i64() - from[i].to_i64(), c.to_i64() - (k.a.c0 + j).to_i64())) }
+                a.b.put(sh, r, c, v)
+            }
+            if how != .PasteValues { a.b.put_look(sh, r, c, q.1) }
+        }
+        r += 1
+    }
+    if how != .PasteValues {
+        // Merged cells come along.
+        let new: Vec<book.Area> = []
+        for m in a.b.sheets[k.sheet].shape.merges {
+            if m.r0 < k.a.r0 || m.r1 > k.a.r1 || m.c0 < k.a.c0 || m.c1 > k.a.c1 { continue }
+            for i in 0..down { for j in 0..over {
+                let (y, x) = (to.r0 + i * h + m.r0 - k.a.r0, to.c0 + j * w + m.c0 - k.a.c0)
+                new.push(book.Area { r0: y, c0: x, r1: y + m.r1 - m.r0, c1: x + m.c1 - m.c0 })
+            } }
+        }
+        if new.len() > 0 { a.b.keep_shape(sh); a.unmerge(sh, to); a.b.sheets[sh].shape.merges.append_copy(new) }
+    }
+    a.keep_clip = true
+    a.done()
+    a.select(to.r0, to.c0, to.r1, to.c1)
+}
+
+fn App.unmerge(mut a: App, sh: u64, z: book.Area) {
+    let keep: Vec<book.Area> = []
+    for m in a.b.sheets[sh].shape.merges { if !m.meets(z) { keep.push(m) } }
+    a.b.sheets[sh].shape.merges = move keep
+}
+
+/// Moves cut cells; formulas keep reading the same cells and references to them follow.
+fn App.move_cells(mut a: App, k: Clip, to: book.Area, cells: Vec<(u64, u16)>) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    let w = k.a.c1 - k.a.c0 + 1
+    // One undo step covers one sheet, so a move between sheets cannot be taken back as a whole.
+    let same = k.sheet == sh
+    if same {
+        for r in k.a.r0..k.a.r1 + 1 { for c in k.a.c0..k.a.c1 + 1 { a.b.put(sh, r, c, cell.EMPTY); a.b.put_look(sh, r, c, 0) } }
+    }
+    for i in 0..cells.len() {
+        let (r, c) = (to.r0 + i / w, to.c0 + i % w)
+        let v = cells[i].0
+        if !same && cell.kind(v) == cell.CALC {
+            let f = a.b.copy_formula(cell.payload(v), k.sheet, 0, 0)
+            a.b.formulas[f].sheet = sh.to_u32()
+            v = cell.calc(f)
+        }
+        a.b.put(sh, r, c, v)
+        a.b.put_look(sh, r, c, cells[i].1)
+    }
+    a.b.move_refs(k.sheet, k.a, sh, to.r0.to_i64() - k.a.r0.to_i64(), to.c0.to_i64() - k.a.c0.to_i64())
+    a.done()
+    if !same {
+        a.b.begin(k.sheet, k.a)
+        for r in k.a.r0..k.a.r1 + 1 { for c in k.a.c0..k.a.c1 + 1 { a.b.put(k.sheet, r, c, cell.EMPTY); a.b.put_look(k.sheet, r, c, 0) } }
+        a.b.finish()
+        a.b.undo.clear()
+    }
+    a.select(to.r0, to.c0, to.r1, to.c1)
+}
+
+/// Text from another app: tabs and line ends split it into cells.
+pub fn App.paste_text(mut a: App, text: str) needs { os.C, std.sys.Fs } {
+    if text.len == 0 { return }
+    let raw: [u8] = text
+    let grid: Vec<Vec<str>> = [[]]
+    let part: Vec<u8> = []
+    let quoted = false
+    let i: u64 = 0
+    while i < raw.len {
+        let c = raw[i]
+        if quoted { if c == 34 { if i + 1 < raw.len && raw[i + 1] == 34 { part.push(34); i += 1 } else { quoted = false } } else { part.push(c) } }
+        else if c == 34 && part.len() == 0 && quote_ends(raw, i) { quoted = true }
+        else if c == 9 || c == 10 {
+            let n = grid.len() - 1
+            grid[n].push(std.text.from_utf8_lossy(part))
+            part.clear()
+            if c == 10 && i + 1 < raw.len { grid.push([]) }
+        }
+        else if c != 13 { part.push(c) }
+        i += 1
+    }
+    if raw[raw.len - 1] != 10 { let n = grid.len() - 1; grid[n].push(std.text.from_utf8_lossy(part)) }
+    let sh = a.b.active
+    let w: u64 = 1
+    for g in grid { w = std.num.max(w, g.len()) }
+    let one = grid.len() == 1 && w == 1
+    let to = if one { a.sel } else { book.Area { r0: a.sel.r0, c0: a.sel.c0, r1: a.sel.r0 + grid.len() - 1, c1: a.sel.c0 + w - 1 } }
+    if to.r1 > a.last_row() || to.c1 > book.MAX_COL { a.say("The copied cells do not fit here."); return }
+    if a.too_many(to) { return }
+    a.b.begin(sh, to)
+    for r in to.r0..to.r1 + 1 { for c in to.c0..to.c1 + 1 {
+        let gr: u64 = if one { 0 } else { r - to.r0 }
+        let gc: u64 = if one { 0 } else { c - to.c0 }
+        if gc >= grid[gr].len() { continue }
+        let s = grid[gr][gc].clone()
+        // Text that looks like a formula but is not one stays text.
+        if !a.b.enter(sh, r, c, s) { let id = a.b.pool.add(s); a.b.put(sh, r, c, cell.str_at(id)) }
+    } }
+    a.done()
+    a.select(to.r0, to.c0, to.r1, to.c1)
+}
+
+/// A quoted field ends with a quote before a tab, a line end or the end.
+fn quote_ends(b: [u8], from: u64) -> bool {
+    let i = from + 1
+    while i < b.len {
+        if b[i] == 34 { if i + 1 < b.len && b[i + 1] == 34 { i += 1 } else { return i + 1 == b.len || b[i + 1] == 9 || b[i + 1] == 10 || b[i + 1] == 13 } }
+        i += 1
+    }
+    false
+}
+
+const RUNS: [[str; 12]; 4] = [
+    ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "", "", "", "", ""]
+    ["mon", "tue", "wed", "thu", "fri", "sat", "sun", "", "", "", "", ""]
+]
+
+/// The text `n` places after `s` in a run such as Jan, Feb or Item 1, Item 2.
+fn next_text(s: str, n: i64) -> Option<str> {
+    let low = std.text.lower(s)
+    if low.len == 0 { return .None }
+    for run in RUNS { for i in 0..run.len {
+        if run[i] != low { continue }
+        let len: i64 = if run[7].len > 0 { 12 } else { 7 }
+        let t = run[(((i.to_i64() + n) % len + len) % len).to_u64()].clone()
+        if s == std.text.upper(s) && s.len > 1 { return .Some(std.text.upper(t)) }
+        if s.byte(0) < 97 { return .Some("${std.text.upper(t[0..1])}${t[1..t.len]}") }
+        return .Some(t)
+    } }
+    let at = s.len
+    while at > 0 && s.byte(at - 1) >= 48 && s.byte(at - 1) <= 57 { at -= 1 }
+    if at == s.len || s.len - at > 15 { return .None }
+    let v = calc.parse_number(s[at..s.len]) ?? { return .None }
+    let t = "${(v.to_i64() + n).abs()}"
+    while t.len < s.len - at { t = "0$t" }
+    .Some("${s[0..at]}$t")
+}
+
+/// Fills `to`, which holds the selection `z` and more cells on one side.
+pub fn App.fill(mut a: App, z: book.Area, to: book.Area, series: bool) needs { os.C, std.sys.Fs } {
+    let sh = a.b.active
+    if to == z || a.too_many(to) { return }
+    a.b.sheets[sh].finish_reading()
+    let tall = to.r0 != z.r0 || to.r1 != z.r1
+    let back = to.r0 < z.r0 || to.c0 < z.c0
+    let n = (if tall { z.r1 - z.r0 } else { z.c1 - z.c0 }) + 1
+    let more = if tall { to.r1 - to.r0 + 1 - n } else { to.c1 - to.c0 + 1 - n }
+    a.b.begin(sh, to)
+    for lane in (if tall { z.c0 } else { z.r0 })..(if tall { z.c1 } else { z.r1 }) + 1 {
+        let nums: Vec<f64> = []
+        let texts: Vec<str> = []
+        let dated = false
+        for i in 0..n {
+            let (r, c) = if tall { (z.r0 + i, lane) } else { (lane, z.c0 + i) }
+            if cell.kind(a.b.sheets[sh].at(r, c)) == cell.CALC { continue }
+            match a.b.value(sh, r, c) {
+                .Num(x) => { nums.push(x); if numfmt.is_date(a.b.fmts[a.b.looks[a.b.sheets[sh].look(r, c).to_u64()].fmt.to_u64()]) { dated = true } }
+                .Str(s) => texts.push(s)
+                _ => {}
+            }
+        }
+        let line = series && nums.len() == n && (n > 1 || dated)
+        // The straight line that fits the numbers best.
+        let slope: f64 = 1.0
+        let base: f64 = if nums.len() > 0 { nums[0] } else { 0.0 }
+        if line && n > 1 {
+            let mx = (n - 1).to_f64() / 2.0
+            let my: f64 = 0.0
+            for x in nums { my += x / n.to_f64() }
+            let top: f64 = 0.0
+            let low: f64 = 0.0
+            for i in 0..n { let d = i.to_f64() - mx; top += d * (nums[i] - my); low += d * d }
+            slope = top / low
+            base = my - slope * mx
+        }
+        for k in 0..more {
+            // Steps away from the first selected cell; negative when filling backwards.
+            let off: i64 = if back { -1 - k.to_i64() } else { (n + k).to_i64() }
+            let i = ((off % n.to_i64() + n.to_i64()) % n.to_i64()).to_u64()
+            let (r, c) = if tall { (z.r0 + i, lane) } else { (lane, z.c0 + i) }
+            let (tr, tc) = if tall { ((z.r0.to_i64() + off).to_u64(), lane) } else { (lane, (z.c0.to_i64() + off).to_u64()) }
+            let v = cell.EMPTY
+            if line {
+                let x = base + slope * off.to_f64()
+                v = cell.num(calc.parse_number(numfmt.general(x, 14)) ?? x)
+            } else if series && texts.len() == n && next_text(texts[0], 1) is .Some(_) {
+                // Several texts of one run continue with the step they have.
+                let step: i64 = if n > 1 && next_text(texts[0], 2) == .Some(texts[1].clone()) { 2 } else { 1 }
+                let steady = true
+                for q in 1..n { if next_text(texts[0], step * q.to_i64()) != .Some(texts[q].clone()) { steady = false } }
+                let t = if steady { next_text(texts[0], step * off) } else { next_text(texts[i], (off - i.to_i64()) / n.to_i64()) }
+                v = cell.str_at(a.b.pool.add(t ?? texts[i].clone()))
+            } else {
+                v = a.b.carry(sh, r, c, tr.to_i64() - r.to_i64(), tc.to_i64() - c.to_i64())
+            }
+            a.b.put(sh, tr, tc, v)
+            let l = a.b.sheets[sh].look(r, c)
+            a.b.put_look(sh, tr, tc, l)
+        }
+    }
+    a.done()
+    a.select(to.r0, to.c0, to.r1, to.c1)
+}
+
+/// Ctrl+D and Ctrl+R: the first row or column of the selection over the rest, or the one before it.
+pub fn App.fill_from(mut a: App, down: bool) needs { os.C, std.sys.Fs } {
+    let z = a.b.sheets[a.b.active].used(a.sel)
+    if down { z.r1 = if a.sel.r1 > book.MAX_ROW - 1 { z.r1 } else { a.sel.r1 }; z.c1 = std.num.max(z.c1, z.c0) }
+    else { z.c1 = if a.sel.c1 >= book.MAX_COL { z.c1 } else { a.sel.c1 }; z.r1 = std.num.max(z.r1, z.r0) }
+    let (r, c) = (a.r, a.c)
+    if down {
+        if z.r0 == z.r1 { if z.r0 == 0 { return }; z.r0 -= 1 }
+        a.fill(book.Area { r1: z.r0, ..z }, z, false)
+    } else {
+        if z.c0 == z.c1 { if z.c0 == 0 { return }; z.c0 -= 1 }
+        a.fill(book.Area { c1: z.c0, ..z }, z, false)
+    }
+    if a.sel.one() { a.go(r, c) }
+}
+
+test "copying, moving and filling" {
+    provide { std.Unsafe, os.C, std.sys.Host } {
+        let a = App.new(Pen { c: gfx.Canvas.new(1366, 700) }, book.fresh())
+        a.layout()
+        for q in [(0u64, 0u64, "1"), (1, 0, "3"), (0, 1, "=A1*10"), (0, 2, "Item 9"), (0, 3, "Mon"), (0, 4, "=SUM(A1:A2)+B1")] { assert a.b.enter(0, q.0, q.1, q.2) }
+        a.fill(book.Area { r0: 0, c0: 0, r1: 1, c1: 0 }, book.Area { r0: 0, c0: 0, r1: 3, c1: 0 }, true)
+        assert a.b.show(0, 3, 0).text == "7"
+        a.fill(book.Area { r0: 0, c0: 1, r1: 0, c1: 3 }, book.Area { r0: 0, c0: 1, r1: 3, c1: 3 }, true)
+        assert a.b.show(0, 3, 1).text == "70" && a.b.show(0, 2, 2).text == "Item 11" && a.b.show(0, 3, 3).text == "Thu"
+        a.select(0, 0, 1, 1)
+        a.copy_cells(false)
+        assert (a.offer ?? "") == "1\t10\n3\t30\n"
+        a.go(9, 5)
+        let k = std.mem.take(mut a.clip) ?? Clip { sheet: 9, a: a.sel, cut: false }
+        a.paste_own(k, .Paste)
+        assert a.b.source(0, 10, 6) == "=F11*10" && a.b.show(0, 10, 6).text == "30"
+        a.select(0, 0, 1, 0)
+        a.copy_cells(true)
+        a.go(20, 0)
+        k = std.mem.take(mut a.clip) ?? Clip { sheet: 9, a: a.sel, cut: false }
+        a.paste_own(k, .Paste)
+        assert a.b.source(0, 0, 4) == "=SUM(A21:A22)+B1" && a.b.show(0, 0, 4).text == "14"
+        let _ = a.b.undo_step()
+        assert a.b.source(0, 0, 4) == "=SUM(A1:A2)+B1" && a.b.show(0, 0, 0).text == "1"
+        a.go(30, 0)
+        a.paste_text("x\t\"two\nlines\"\r\n5%\t=1+1\n")
+        assert a.b.show(0, 30, 1).text == "two\nlines" && a.b.show(0, 31, 0).text == "5%" && a.b.show(0, 31, 1).text == "2"
+        assert a.sel.r1 == 31 && a.sel.c1 == 1
+    }
+}

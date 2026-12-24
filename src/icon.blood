@@ -1,0 +1,203 @@
+/// Icons as strokes on a 16 by 16 grid, baked once per size.
+/// C color, W stroke width, M move, L line to, R x y w h outline, F x y w h filled,
+/// O cx cy r circle, A cx cy r from to arc in degrees (joined to the pen), P x y .. ; filled shape.
+namespace ui
+
+pub const NO_ICON: u16 = 0xffff
+pub const I_UNDO: u16 = 0
+pub const I_REDO: u16 = 1
+pub const I_CUT: u16 = 2
+pub const I_COPY: u16 = 3
+pub const I_PASTE: u16 = 4
+pub const I_BRUSH: u16 = 5
+pub const I_BORDER: u16 = 6
+pub const I_FILL: u16 = 7
+pub const I_LEFT: u16 = 8
+pub const I_CENTER: u16 = 9
+pub const I_RIGHT: u16 = 10
+pub const I_TOP: u16 = 11
+pub const I_MIDDLE: u16 = 12
+pub const I_BOTTOM: u16 = 13
+pub const I_WRAP: u16 = 14
+pub const I_MERGE: u16 = 15
+pub const I_INSERT: u16 = 16
+pub const I_DELETE: u16 = 17
+pub const I_FORMAT: u16 = 18
+pub const I_SUM: u16 = 19
+pub const I_CLEAR: u16 = 20
+pub const I_UP: u16 = 21
+pub const I_DOWN: u16 = 22
+pub const I_FILTER: u16 = 23
+pub const I_FIND: u16 = 24
+pub const I_OPEN: u16 = 25
+pub const I_SAVE: u16 = 26
+pub const I_NEW: u16 = 27
+pub const I_PLUS: u16 = 28
+pub const I_CLOSE: u16 = 29
+pub const I_CHECK: u16 = 30
+pub const I_CHEVRON: u16 = 31
+pub const I_PREV: u16 = 32
+pub const I_NEXT: u16 = 33
+pub const I_MENU: u16 = 34
+pub const I_FREEZE: u16 = 35
+pub const I_GRID: u16 = 36
+pub const I_ZOOMIN: u16 = 37
+pub const I_ZOOMOUT: u16 = 38
+pub const I_ROW: u16 = 39
+pub const I_COL: u16 = 40
+pub const I_HELP: u16 = 41
+pub const I_HIDE: u16 = 42
+pub const I_SHEET: u16 = 43
+pub const I_UPDIR: u16 = 44
+pub const I_FILTERED: u16 = 45
+pub const I_LOGO: u16 = 46
+pub const I_INDENT: u16 = 47
+pub const I_OUTDENT: u16 = 48
+pub const I_GOTO: u16 = 49
+pub const I_DOT: u16 = 50
+
+const ART: [str; 51] = [
+    "M 6.5 2.5 L 3 6 L 6.5 9.5 M 3 6 L 9.5 6 A 9.5 9.75 3.75 -90 90 L 6.5 13.5"
+    "M 9.5 2.5 L 13 6 L 9.5 9.5 M 13 6 L 6.5 6 A 6.5 9.75 3.75 270 90 L 9.5 13.5"
+    "O 4.5 12 2 O 11.5 12 2 M 5.7 10.2 L 11 2 M 10.3 10.2 L 5 2"
+    "R 5.5 2.5 8 9 M 3.5 4.5 L 2.5 4.5 L 2.5 13.5 L 10 13.5 L 10 13"
+    "C c19c00 R 2.5 3.5 9 10.5 C 424242 F 4.5 2 5 3 C ffffff F 7 7 7.5 8 C 0f6cbd R 7.5 7.5 6 7"
+    "C 424242 M 11.5 1.5 L 11.5 5 M 8 5.5 L 15 5.5 C c19c00 P 8 7 15 7 14 14.5 1.5 14.5 6 11.5 ;"
+    "C a0a0a0 W 1 M 2.5 2.5 L 13.5 2.5 M 2.5 2.5 L 2.5 13 M 13.5 2.5 L 13.5 13 M 8 2.5 L 8 13 M 2.5 8 L 13.5 8 C 303030 W 1.6 M 2 13.5 L 14 13.5"
+    "M 7 1.5 L 12.5 7 L 7.5 12 L 2 6.5 L 7 1.5 M 3 7 L 12 7 C 0f6cbd P 13.5 8 15 11 14.2 12 12.8 12 12 11 ;"
+    "M 2 3.5 L 14 3.5 M 2 6.5 L 9 6.5 M 2 9.5 L 14 9.5 M 2 12.5 L 9 12.5"
+    "M 2 3.5 L 14 3.5 M 4.5 6.5 L 11.5 6.5 M 2 9.5 L 14 9.5 M 4.5 12.5 L 11.5 12.5"
+    "M 2 3.5 L 14 3.5 M 7 6.5 L 14 6.5 M 2 9.5 L 14 9.5 M 7 12.5 L 14 12.5"
+    "M 2 2.5 L 14 2.5 M 8 13.5 L 8 5.5 M 5.5 8 L 8 5.5 L 10.5 8"
+    "M 2 8 L 14 8 M 8 1.5 L 8 5.5 M 6 4 L 8 5.8 L 10 4 M 8 14.5 L 8 10.5 M 6 12 L 8 10.2 L 10 12"
+    "M 2 13.5 L 14 13.5 M 8 2.5 L 8 10.5 M 5.5 8 L 8 10.5 L 10.5 8"
+    "M 2 3 L 14 3 M 2 8 L 11.5 8 A 11.5 10.25 2.25 -90 90 L 8 12.5 C 0f6cbd M 9.7 10.7 L 7.8 12.5 L 9.7 14.3 C 424242 M 2 12.5 L 5 12.5"
+    "R 1.5 3 13 10 C 0f6cbd M 4 8 L 12 8 M 5.8 6.2 L 4 8 L 5.8 9.8 M 10.2 6.2 L 12 8 L 10.2 9.8"
+    "W 1 R 1.5 2.5 9 11 M 6 2.5 L 6 13.5 M 1.5 6 L 10.5 6 M 1.5 10 L 10.5 10 C ffffff F 8 8 8 8 C 107c41 W 1.5 M 12 9 L 12 15 M 9 12 L 15 12"
+    "W 1 R 1.5 2.5 9 11 M 6 2.5 L 6 13.5 M 1.5 6 L 10.5 6 M 1.5 10 L 10.5 10 C ffffff F 8.5 8.5 7 7 C c4314b W 1.5 M 9.8 9.8 L 14.2 14.2 M 14.2 9.8 L 9.8 14.2"
+    "W 1 R 1.5 4.5 13 9 M 6 4.5 L 6 13.5 M 10 4.5 L 10 13.5 M 1.5 9 L 14.5 9 C 0f6cbd W 1.4 M 1.5 1.5 L 14.5 1.5 M 3.5 0.2 L 1.5 1.5 L 3.5 2.8"
+    "W 1.5 M 12.5 4.5 L 12.5 2.5 L 3.5 2.5 L 8 8 L 3.5 13.5 L 12.5 13.5 L 12.5 11.5"
+    "M 9.5 2.5 L 14 7 L 7.5 13.5 L 5 13.5 L 2 10.5 L 9.5 2.5 M 5 7 L 10 11.5 C c4314b P 5 7 2 10.5 5 13.5 7.5 13.5 9.8 11.5 ;"
+    "M 4 13.5 L 4 2.5 M 1.8 4.8 L 4 2.5 L 6.2 4.8 M 8.5 3.5 L 10 3.5 M 8.5 6.5 L 11.5 6.5 M 8.5 9.5 L 13 9.5 M 8.5 12.5 L 14.5 12.5"
+    "M 4 2.5 L 4 13.5 M 1.8 11.2 L 4 13.5 L 6.2 11.2 M 8.5 3.5 L 14.5 3.5 M 8.5 6.5 L 13 6.5 M 8.5 9.5 L 11.5 9.5 M 8.5 12.5 L 10 12.5"
+    "M 2 2.5 L 14 2.5 L 9.5 8 L 9.5 13.5 L 6.5 12 L 6.5 8 L 2 2.5"
+    "O 6.8 6.8 4.3 M 10 10 L 14 14"
+    "C c19c00 M 2 13 L 2 3.5 L 6 3.5 L 7.5 5.5 L 13.5 5.5 L 13.5 13 L 2 13"
+    "M 2.5 2.5 L 11 2.5 L 13.5 5 L 13.5 13.5 L 2.5 13.5 L 2.5 2.5 M 5 13.5 L 5 9 L 11 9 L 11 13.5 M 5 2.5 L 5 5.5 L 10 5.5 L 10 2.5"
+    "M 3.5 1.5 L 9.5 1.5 L 12.5 4.5 L 12.5 14.5 L 3.5 14.5 L 3.5 1.5 M 9 1.5 L 9 5 L 12.5 5"
+    "M 8 3 L 8 13 M 3 8 L 13 8"
+    "M 3.5 3.5 L 12.5 12.5 M 12.5 3.5 L 3.5 12.5"
+    "M 2.5 8.5 L 6.5 12.5 L 13.5 4"
+    "M 4 6 L 8 10 L 12 6"
+    "M 10 4 L 6 8 L 10 12"
+    "M 6 4 L 10 8 L 6 12"
+    "M 3 4.5 L 13 4.5 M 3 8 L 13 8 M 3 11.5 L 13 11.5"
+    "C cfe8f7 F 2 2 12 4 F 2 6 4 8 C 424242 W 1 R 2 2 12 12 M 2 6 L 14 6 M 6 2 L 6 14 M 2 10 L 14 10 M 10 2 L 10 14"
+    "W 1 R 2 2 12 12 M 2 6 L 14 6 M 6 2 L 6 14 M 2 10 L 14 10 M 10 2 L 10 14"
+    "O 6.8 6.8 4.3 M 10 10 L 14 14 M 4.8 6.8 L 8.8 6.8 M 6.8 4.8 L 6.8 8.8"
+    "O 6.8 6.8 4.3 M 10 10 L 14 14 M 4.8 6.8 L 8.8 6.8"
+    "W 1 R 2 2.5 12 11 M 8 2.5 L 8 13.5 C 9fd5b5 F 2 6 12 4 C 107c41 R 2 6 12 4"
+    "W 1 R 2 2.5 12 11 M 2 8 L 14 8 C 9fd5b5 F 6 2.5 4 11 C 107c41 R 6 2.5 4 11"
+    "O 8 8 6 A 8 6.2 1.9 180 360 L 8 9.5 M 8 11.2 L 8 11.8"
+    "M 1.5 8 L 4 5 L 8 3.8 L 12 5 L 14.5 8 L 12 11 L 8 12.2 L 4 11 L 1.5 8 M 2.5 14 L 13.5 2"
+    "W 1 R 2 2 12 12 M 2 5.5 L 14 5.5 M 6 2 L 6 14 C 107c41 W 1.4 M 10 8 L 10 13 M 7.5 10.5 L 12.5 10.5"
+    "M 8 13.5 L 8 3 M 4 7 L 8 3 L 12 7"
+    "C 107c41 P 2 2.5 14 2.5 9.5 8 9.5 13.5 6.5 12 6.5 8 ;"
+    "C 107c41 F 0.5 0.5 15 15 C 21a366 F 8 0.5 7.5 7.5 C 185c37 F 0.5 8 7.5 7.5 C ffffff W 1.8 M 5.5 3.5 L 5.5 12.5 L 9 12.5 A 9 10.2 2.3 90 -90 L 5.5 7.9 M 8.5 7.9 A 8.5 5.7 2.2 90 -90 L 5.5 3.5"
+    "M 2 3 L 14 3 M 8 6.3 L 14 6.3 M 8 9.7 L 14 9.7 M 2 13 L 14 13 C 0f6cbd M 2 8 L 5.5 8 M 4 6.3 L 5.7 8 L 4 9.7"
+    "M 2 3 L 14 3 M 8 6.3 L 14 6.3 M 8 9.7 L 14 9.7 M 2 13 L 14 13 C 0f6cbd M 2.3 8 L 5.7 8 M 3.8 6.3 L 2 8 L 3.8 9.7"
+    "M 2 8 L 13.5 8 M 9 3.5 L 13.5 8 L 9 12.5"
+    "C 107c41 F 5 5 6 6"
+]
+
+/// One color of an icon, ready to draw.
+@derive(Copy)
+pub struct Layer { g: font.Glyph, color: u32 }
+
+fn stroke(mut out: Vec<(font.Pt, font.Pt)>, p: font.Pt, q: font.Pt, half: f64, cap: f64) {
+    let dx = q.x - p.x
+    let dy = q.y - p.y
+    let n = (dx * dx + dy * dy).sqrt()
+    if n == 0.0 { return }
+    let ux = dx / n
+    let uy = dy / n
+    let a = font.Pt { x: p.x - ux * cap, y: p.y - uy * cap }
+    let b = font.Pt { x: q.x + ux * cap, y: q.y + uy * cap }
+    let nx = -uy * half
+    let ny = ux * half
+    shape(mut out, [font.Pt { x: a.x + nx, y: a.y + ny }, font.Pt { x: b.x + nx, y: b.y + ny }, font.Pt { x: b.x - nx, y: b.y - ny }, font.Pt { x: a.x - nx, y: a.y - ny }])
+}
+
+/// A closed shape, always wound the same way so overlaps add up.
+fn shape(mut out: Vec<(font.Pt, font.Pt)>, ps: [font.Pt]) {
+    let area: f64 = 0.0
+    let n = ps.len()
+    for i in 0..n { let a = ps[i]; let b = ps[(i + 1) % n]; area += a.x * b.y - b.x * a.y }
+    for i in 0..n {
+        let a = ps[i]
+        let b = ps[(i + 1) % n]
+        if area > 0.0 { out.push((a, b)) } else { out.push((b, a)) }
+    }
+}
+
+pub fn hex(s: str) -> u32 {
+    let v: u32 = 0
+    let b: [u8] = s
+    for c in b { v = v * 16 + (if c >= 97 { c - 87 } else if c >= 65 { c - 55 } else { c - 48 }).to_u32() }
+    v
+}
+
+/// Turns the art of one icon into layers `size` pixels wide.
+fn bake(mut fs: font.Fonts, id: u16, size: f64) -> Vec<Layer> {
+    let k = size / 16.0
+    let out: Vec<Layer> = []
+    let segs: Vec<(font.Pt, font.Pt)> = []
+    let color: u32 = 0x424242
+    let half = 0.6 * k
+    let pen = font.Pt { x: 0.0, y: 0.0 }
+    let words: Vec<str> = []
+    for w in ART[id.to_u64()].split(" ") { words.push(w.clone()) }
+    let i: u64 = 0
+    let n = words.len()
+    while i < n {
+        let op = words[i].clone()
+        i += 1
+        if op == "C" {
+            if segs.len() > 0 { out.push(Layer { g: fs.bake(1u64 << 63 | out.len() << 40 | id.to_u64() << 20 | (size * 4.0).to_u64(), segs, 0.0), color }); segs.clear() }
+            color = hex(words[i])
+            i += 1
+            continue
+        }
+        let v: Vec<f64> = []
+        while i < n && (words[i].byte(0) < 65) && words[i] != ";" { v.push((std.num.parse_f64_bytes(words[i]) catch { _ => 0.0 }) * k); i += 1 }
+        if op == "W" { half = v[0] / 2.0 }
+        else if op == "M" { pen = font.Pt { x: v[0], y: v[1] } }
+        else if op == "L" { let q = font.Pt { x: v[0], y: v[1] }; stroke(mut segs, pen, q, half, half * 0.8); pen = q }
+        else if op == "R" {
+            let a = font.Pt { x: v[0], y: v[1] }
+            let b = font.Pt { x: v[0] + v[2], y: v[1] }
+            let c = font.Pt { x: v[0] + v[2], y: v[1] + v[3] }
+            let d = font.Pt { x: v[0], y: v[1] + v[3] }
+            for e in [(a, b), (b, c), (c, d), (d, a)] { stroke(mut segs, e.0, e.1, half, half) }
+        }
+        else if op == "F" { shape(mut segs, [font.Pt { x: v[0], y: v[1] }, font.Pt { x: v[0] + v[2], y: v[1] }, font.Pt { x: v[0] + v[2], y: v[1] + v[3] }, font.Pt { x: v[0], y: v[1] + v[3] }]) }
+        else if op == "P" {
+            let ps: Vec<font.Pt> = []
+            for j in 0..v.len() / 2 { ps.push(font.Pt { x: v[j * 2], y: v[j * 2 + 1] }) }
+            shape(mut segs, ps)
+            i += 1
+        }
+        else {
+            let from = if op == "O" { 0.0 } else { v[3] / k }
+            let to = if op == "O" { 360.0 } else { v[4] / k }
+            for j in 0..=20u64 {
+                let t = (from + (to - from) * j.to_f64() / 20.0) * 0.017453292519943295
+                let q = font.Pt { x: v[0] + v[2] * t.cos(), y: v[1] + v[2] * t.sin() }
+                if j > 0 { stroke(mut segs, pen, q, half, half * 0.3) }
+                pen = q
+            }
+        }
+    }
+    if segs.len() > 0 { out.push(Layer { g: fs.bake(1u64 << 63 | out.len() << 40 | id.to_u64() << 20 | (size * 4.0).to_u64(), segs, 0.0), color }) }
+    out
+}

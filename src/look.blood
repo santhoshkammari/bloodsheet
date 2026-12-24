@@ -1,0 +1,81 @@
+/// Finding the installed font for a workbook's font name.
+namespace ui
+
+/// Free fonts with the same letter widths as the usual Office ones.
+const SAME: [(str, str); 12] = [
+    ("arial", "liberationsans"), ("helvetica", "liberationsans"), ("timesnewroman", "liberationserif"), ("couriernew", "liberationmono")
+    ("cambria", "caladea"), ("consolas", "dejavusansmono"), ("verdana", "dejavusans"), ("tahoma", "dejavusans"), ("segoeui", "opensans")
+    ("georgia", "gelasio"), ("arialnarrow", "liberationsansnarrow"), ("comicsansms", "comicneue")
+]
+const SPARE: [str; 7] = ["dejavusans", "notosansdevanagari-regular", "notosanstelugu-regular", "lohit-devanagari", "lohit-telugu", "droidsansfallbackfull", "freeserif"]
+
+/// A name in lower case without spaces.
+fn fold(s: str) -> str {
+    let out: Vec<u8> = []
+    let raw: [u8] = s
+    for b in raw { if b != 32 { out.push(if b >= 65 && b <= 90 { b + 32 } else { b }) } }
+    std.text.from_utf8_lossy(out)
+}
+
+fn App.scan_fonts(mut a: App, dir: str, deep: u64) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(dir) catch { _ => return } {
+        if e.kind is .Dir { if deep < 5 { a.scan_fonts("$dir/${e.name}", deep + 1) } }
+        else if e.name.len > 4 && fold(e.name).ends_with(".ttf") { a.files.push((fold(e.name[0..e.name.len - 4]), "$dir/${e.name}")) }
+    }
+}
+
+fn App.font_file(mut a: App, name: str) -> str needs { std.sys.Fs } {
+    if a.files.len() == 0 {
+        a.scan_fonts("/usr/share/fonts", 0)
+        a.scan_fonts("/usr/local/share/fonts", 0)
+        let home = a.home.clone()
+        a.scan_fonts("$home/.local/share/fonts", 0)
+        a.scan_fonts("$home/.fonts", 0)
+        a.files.push(("", ""))
+    }
+    for f in a.files { if f.0 == name { return f.1.clone() } }
+    ""
+}
+
+fn App.load_face(mut a: App, path: str) -> bool needs { std.sys.Fs } {
+    if path.len == 0 { return false }
+    let d = std.sys.Fs.read(path) catch { _ => return false }
+    let f = font.Face.parse(move d) catch { _ => return false }
+    a.p.fs.faces.push(move f)
+    true
+}
+
+/// The first of the four faces (plain, bold, italic, both) of a family; 0 is the built-in one.
+fn App.family(mut a: App, name: str) -> u64 needs { std.sys.Fs } {
+    let n = fold(name)
+    if n == "calibri" || n == "carlito" || n.starts_with("aptos") { return 0 }
+    for s in SAME { if s.0 == n { n = s.1.clone() } }
+    for f in a.p.family { if f.0 == n { return f.1 } }
+    let at = a.p.fs.faces.len()
+    let base = a.font_file("$n-regular")
+    if base.len == 0 { base = a.font_file(n) }
+    if !a.load_face(base) { a.p.family.push((n, 0)); return 0 }
+    for ends in [["-bold", "bd"], ["-italic", "-oblique"], ["-bolditalic", "-boldoblique"]] {
+        let path = a.font_file("$n${ends[0]}")
+        if path.len == 0 { path = a.font_file("$n${ends[1]}") }
+        if !a.load_face(path) { let _ = a.load_face(base) }
+    }
+    a.p.family.push((n, at))
+    at
+}
+
+/// Faces for scripts the built-in font does not have, loaded when one is first met.
+pub fn App.spare_fonts(mut a: App) -> bool needs { std.sys.Fs } {
+    if a.spares || !a.p.fs.lacks { return false }
+    a.spares = true
+    for n in SPARE { let f = a.font_file(n); let _ = a.load_face(f) }
+    a.p.fs.cache.clear()
+    true
+}
+
+pub fn App.style(mut a: App, l: book.Look, z: f64) -> font.Style needs { std.sys.Fs } {
+    let i = l.font.to_u64()
+    while a.fonts.len() <= i { let n = a.b.fonts[a.fonts.len()].clone(); let f = a.family(n); a.fonts.push(f) }
+    let both = (if l.flags & book.BOLD != 0 { 1 } else { 0 }) + (if l.flags & book.ITALIC != 0 { 2 } else { 0 })
+    font.style(a.fonts[i] + both, l.size.to_f64() / 3.0 * z)
+}

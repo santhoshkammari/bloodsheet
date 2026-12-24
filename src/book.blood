@@ -53,6 +53,9 @@ pub fn Area.has(a: Area, r: u64, c: u64) -> bool { r >= a.r0 && r <= a.r1 && c >
 pub fn Area.meets(a: Area, b: Area) -> bool { a.r0 <= b.r1 && b.r0 <= a.r1 && a.c0 <= b.c1 && b.c0 <= a.c1 }
 pub fn Area.one(a: Area) -> bool { a.r0 == a.r1 && a.c0 == a.c1 }
 
+/// One filtered column, by stored index, and the texts it hides in lower case.
+pub struct Rule { col: u64, out: Map<str, u8> }
+
 /// Everything about a sheet that is not a cell; undo swaps it whole.
 pub struct Shape {
     rows: u64 = 0
@@ -63,6 +66,7 @@ pub struct Shape {
     /// Rows a filter leaves visible.
     shown: Option<Vec<u32>> = .None
     filter: Option<Area> = .None
+    rules: Vec<Rule> = []
     merges: Vec<Area> = []
     /// By stored index, in pixels at 100%; 0 is hidden.
     widths: Map<u32, u16> = Map.new()
@@ -663,6 +667,11 @@ fn Sheet.shift(mut s: Sheet, at: u64, n: u64, rows: bool, insert: bool) needs { 
             let k = if rows { Area { r0: x.0, r1: x.1, ..m } } else { Area { c0: x.0, c1: x.1, ..m } }
             if !k.one() { s.shape.merges.push(k) }
         }
+    }
+    if s.shape.filter is .Some(f) {
+        if calc.moved(if rows { f.r0 } else { f.c0 }, if rows { f.r1 } else { f.c1 }, at, n, insert) is .Some(x) {
+            s.shape.filter = .Some(if rows { Area { r0: x.0, r1: x.1, ..f } } else { Area { c0: x.0, c1: x.1, ..f } })
+        } else { s.shape.filter = .None; s.shape.shown = .None; s.shape.rules.clear() }
     }
     if rows { if std.mem.take(mut s.shape.shown) is .Some(v) {
         let kept: Vec<u32> = []

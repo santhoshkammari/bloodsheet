@@ -1,0 +1,168 @@
+/// Finding and replacing, in slices so that the window stays alive.
+namespace ui
+
+/// Where a needle starts in a text at or after a place. The needle is in lower case unless case counts.
+fn find_at(hay: str, needle: str, from: u64, whole: bool) -> Option<u64> {
+    if whole { return if from == 0 && hay == needle { .Some(0) } else { .None } }
+    if from + needle.len > hay.len { return .None }
+    let h: [u8] = hay
+    let n: [u8] = needle
+    let i = from
+    while i + n.len <= h.len {
+        i = std.bytes.find_byte(h, i, h.len, n[0])
+        if i + n.len > h.len { return .None }
+        if h[i..i + n.len] == n { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+fn App.hits(a: App, text: str, what: str) -> bool {
+    if a.match_case { find_at(text, what, 0, a.whole) is .Some(_) } else { find_at(std.text.lower(text), what, 0, a.whole) is .Some(_) }
+}
+
+/// Starts looking for the text of the find box, from the active cell on.
+pub fn App.seek(mut a: App, back: bool, swap: bool) needs { os.C } {
+    let what = if a.match_case { a.lines[FIND].s.clone() } else { std.text.lower(a.lines[FIND].s) }
+    if what.len == 0 { a.focus = FIND; return }
+    let sh = a.b.active
+    a.b.sheets[sh].finish_reading()
+    let all = a.b.sheets[sh].used(book.Area { r0: 0, c0: 0, r1: a.last_row(), c1: book.MAX_COL })
+    let z = if a.sel.one() || a.b.sheets[sh].merge_at(a.r, a.c) is .Some(_) { all } else { a.b.sheets[sh].used(a.sel) }
+    if z.r0 > z.r1 || z.c0 > z.c1 || a.b.sheets[sh].rows() == 0 { a.say("The sheet is empty."); return }
+    let first = a.b.sheets[sh].line_of(z.r0)
+    let end = a.b.sheets[sh].line_of(z.r1)
+    let line = if swap { first } else { std.num.clamp(a.b.sheets[sh].line_of(a.r), first, end) }
+    a.hunt = .Some(Hunt { what, line, c: if swap { z.c0 } else { a.c }, left: end - first + 2, back, swap, a: z })
+    if swap { a.b.begin(sh, z) }
+}
+
+/// A slice of the search under way. True when the window has something new to show.
+pub fn App.hunt_step(mut a: App) -> bool needs { os.C, std.sys.Fs } {
+    let q = std.mem.take(mut a.hunt) ?? { return false }
+    let sh = a.b.active
+    let z = q.a
+    let first = a.b.sheets[sh].line_of(z.r0)
+    let end = std.num.max(a.b.sheets[sh].line_of(z.r1), first)
+    let t0 = std.perf.now_ns()
+    let count: u64 = 0
+    while q.left > 0 {
+        let r = a.b.sheets[sh].line(q.line)
+        // The first pass starts beside the active cell, the last one ends at it.
+        let start = !q.swap && q.left == end - first + 2
+        let c = if q.back { z.c1 } else { z.c0 }
+        loop {
+            let beyond = if q.back { q.c } else { c }
+            let skip = start && (if q.back { c >= q.c } else { beyond <= q.c })
+            if !skip && r <= z.r1 && !a.blank(r, c) {
+                if q.swap { if a.swap_in(r, c, q.what) { q.n += 1 } }
+                else if a.hits(a.b.show(sh, r, c).text, q.what) {
+                    let keep = a.sel
+                    a.go(r, c)
+                    // A search inside a selection stays inside it.
+                    if !keep.one() && z == a.b.sheets[sh].used(keep) { a.sel = keep }
+                    return true
+                }
+            }
+            if q.back { if c == z.c0 { break }; c -= 1 } else { if c == z.c1 { break }; c += 1 }
+        }
+        q.left -= 1
+        if q.swap && q.line == end { q.left = 0 }
+        q.line = if q.back { if q.line <= first { end } else { q.line - 1 } } else { if q.line >= end { first } else { q.line + 1 } }
+        count += 1
+        if count % 64 == 0 && std.perf.now_ns() - t0 > 8000000 { a.hunt = .Some(move q); return true }
+    }
+    if q.swap { a.done(); a.say(if q.n == 1 { "Replaced in 1 cell." } else { "Replaced in ${commas(q.n)} cells." }) }
+    else { a.say("\"${a.lines[FIND].s}\" was not found.") }
+    true
+}
+
+/// Stops a search; what a replace has done so far stays, as one undo step.
+pub fn App.stop_hunt(mut a: App) {
+    if std.mem.take(mut a.hunt) is .Some(q) { if q.swap { a.done(); a.say("Stopped after ${commas(q.n)} cells.") } else { a.say("Stopped.") } }
+}
+
+/// Replaces the text inside one cell. The formula is what changes in a cell with a formula.
+fn App.swap_in(mut a: App, r: u64, c: u64, what: str) -> bool needs { os.C } {
+    let sh = a.b.active
+    let s = a.b.source(sh, r, c)
+    let low = if a.match_case { s.clone() } else { std.text.lower(s) }
+    // Lower case with other lengths would point at the wrong bytes.
+    if low.len != s.len { low = s.clone() }
+    let to = a.lines[SWAP].s.clone()
+    let out = ""
+    let from: u64 = 0
+    while find_at(low, what, from, a.whole) is .Some(i) { out = "$out${s[from..i]}$to"; from = i + what.len; if a.whole { break } }
+    if from == 0 { return false }
+    a.b.enter(sh, r, c, "$out${s[from..s.len]}")
+}
+
+pub fn App.swap_one(mut a: App) needs { os.C, std.sys.Fs } {
+    let what = if a.match_case { a.lines[FIND].s.clone() } else { std.text.lower(a.lines[FIND].s) }
+    if what.len == 0 { a.focus = FIND; return }
+    let sh = a.b.active
+    a.b.begin(sh, a.sel)
+    let _ = a.swap_in(a.r, a.c, what)
+    a.done()
+    a.seek(false, false)
+}
+
+/// Adds up a slice of the selection for the status bar. True when there is more to show.
+pub fn App.count_step(mut a: App) -> bool needs { os.C } {
+    let sh = a.b.active
+    let t = a.totals ?? Totals { a: a.sel, sheet: 0xffffffff, r: 0 }
+    if t.sheet != sh || t.a != a.sel {
+        if a.sel.one() { let had = a.totals is .Some(_); a.totals = .None; return had }
+        t = Totals { a: a.sel, sheet: sh, r: a.b.sheets[sh].line_of(a.sel.r0) }
+    }
+    if t.done { return false }
+    let z = a.b.sheets[sh].used(a.sel)
+    let t0 = std.perf.now_ns()
+    let n: u64 = 0
+    loop {
+        let r = a.b.sheets[sh].line(t.r)
+        if r > z.r1 || t.r >= a.b.sheets[sh].lines() { t.done = true; break }
+        for c in z.c0..z.c1 + 1 {
+            match a.b.value(sh, r, c) {
+                .Empty => {}
+                .Num(x) => { t.lo = if t.nums == 0 { x } else { std.f64.min(t.lo, x) }; t.hi = if t.nums == 0 { x } else { std.f64.max(t.hi, x) }; t.count += 1; t.nums += 1; t.sum += x }
+                _ => t.count += 1
+            }
+        }
+        t.r += 1
+        n += 1
+        if n % 64 == 0 && std.perf.now_ns() - t0 > 8000000 { break }
+    }
+    a.totals = .Some(t)
+    true
+}
+
+test "finding wraps around and replacing undoes in one step" {
+    provide { std.Unsafe, os.C, std.sys.Host } {
+        let a = App.new(Pen { c: gfx.Canvas.new(1366, 700) }, book.fresh())
+        a.layout()
+        for q in [(0u64, 0u64, "Apple pie"), (2, 1, "pineapple"), (4, 0, "=\"app\"&\"le\"")] { assert a.b.enter(0, q.0, q.1, q.2) }
+        a.lines[FIND].set("APPLE")
+        let at: Vec<(u64, u64)> = []
+        for _ in 0..4u64 { a.seek(false, false); let _ = a.hunt_step(); at.push((a.r, a.c)) }
+        assert at == [(2, 1), (4, 0), (0, 0), (2, 1)]
+        a.seek(true, false)
+        let _ = a.hunt_step()
+        assert a.r == 0 && a.c == 0
+        a.lines[FIND].set("zebra")
+        a.seek(false, false)
+        let _ = a.hunt_step()
+        assert a.r == 0 && a.toast.contains("not found")
+        a.lines[FIND].set("app")
+        a.lines[SWAP].set("X")
+        a.seek(false, true)
+        let _ = a.hunt_step()
+        assert a.b.show(0, 0, 0).text == "Xle pie" && a.b.show(0, 2, 1).text == "pineXle" && a.b.show(0, 4, 0).text == "Xle"
+        let _ = a.b.undo_step()
+        assert a.b.show(0, 2, 1).text == "pineapple" && a.b.show(0, 4, 0).text == "apple"
+        a.select(0, 0, 4, 1)
+        assert a.count_step()
+        let t = a.totals ?? Totals { a: a.sel, sheet: 0, r: 0 }
+        assert t.count == 3 && t.done
+    }
+}
