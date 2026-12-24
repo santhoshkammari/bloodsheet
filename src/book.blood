@@ -1,0 +1,754 @@
+/// The workbook: sheets, looks, strings and undo.
+namespace book
+
+pub const NONE: u32 = 0xffffffff
+/// In the overlay of a delimited file: the cell still has the file's value.
+pub const FILE_: u64 = 0xfff8000600000000
+
+pub const BOLD: u8 = 1
+pub const ITALIC: u8 = 2
+pub const UNDER: u8 = 4
+pub const STRIKE: u8 = 8
+pub const WRAP: u8 = 16
+
+/// How a cell looks. Colors are 0xrrggbb, NONE for automatic. Size is in quarter points.
+@derive(Copy, Eq, Hash)
+pub struct Look {
+    font: u16 = 0
+    size: u16 = 44
+    flags: u8 = 0
+    halign: u8 = 0
+    valign: u8 = 0
+    indent: u8 = 0
+    fmt: u32 = 0
+    color: u32 = 0xffffffff
+    fill: u32 = 0xffffffff
+    top: u8 = 0
+    right: u8 = 0
+    bottom: u8 = 0
+    left: u8 = 0
+    edge: u32 = 0
+}
+
+pub struct Pool { bytes: Vec<u8> = [], ends: Vec<u32> = [] }
+
+pub fn Pool.add(mut p: Pool, s: [u8]) -> u64 {
+    p.bytes.push_bytes(s)
+    p.ends.push(p.bytes.len().to_u32())
+    p.ends.len() - 1
+}
+
+@inline
+pub fn Pool.get(p: Pool, i: u64) -> [u8] {
+    let from = if i == 0 { 0 } else { p.ends[i - 1].to_u64() }
+    p.bytes.view_of()[from..p.ends[i].to_u64()]
+}
+
+pub fn Pool.str(p: Pool, i: u64) -> str { std.text.from_utf8_lossy(p.get(i)) }
+
+@derive(Copy, Eq)
+pub struct Area { r0: u64, c0: u64, r1: u64, c1: u64 }
+
+pub fn Area.has(a: Area, r: u64, c: u64) -> bool { r >= a.r0 && r <= a.r1 && c >= a.c0 && c <= a.c1 }
+pub fn Area.meets(a: Area, b: Area) -> bool { a.r0 <= b.r1 && b.r0 <= a.r1 && a.c0 <= b.c1 && b.c0 <= a.c1 }
+pub fn Area.one(a: Area) -> bool { a.r0 == a.r1 && a.c0 == a.c1 }
+
+/// Everything about a sheet that is not a cell; undo swaps it whole.
+pub struct Shape {
+    rows: u64 = 0
+    width: u64 = 0
+    /// Logical to stored index; empty while they are the same.
+    row_order: Vec<u32> = []
+    col_order: Vec<u32> = []
+    /// Rows a filter leaves visible.
+    shown: Option<Vec<u32>> = .None
+    filter: Option<Area> = .None
+    merges: Vec<Area> = []
+    /// By stored index, in pixels at 100%; 0 is hidden.
+    widths: Map<u32, u16> = Map.new()
+    heights: Map<u32, u16> = Map.new()
+    col_looks: Map<u32, u16> = Map.new()
+    row_looks: Map<u32, u16> = Map.new()
+    freeze_rows: u64 = 0
+    freeze_cols: u64 = 0
+}
+
+pub struct Sheet {
+    name: str
+    cols: Vec<Vec<u64>> = []
+    looks: Vec<Vec<u16>> = []
+    /// One entry for a delimited file read in place, else none.
+    file: Vec<csv.File> = []
+    over: Map<u64, u64> = Map.new()
+    shape: Shape = Shape {}
+    /// Stored rows and columns ever used, so new ones get fresh indexes.
+    top_row: u64 = 0
+    top_col: u64 = 0
+    default_width: u16 = 64
+    gridlines: bool = true
+    hidden: bool = false
+}
+
+@derive(Copy)
+pub struct Edit { row: u32, col: u32, look: u16, cell: u64 }
+
+pub struct Step {
+    sheet: u64
+    edits: Vec<Edit> = []
+    shape: Option<Shape> = .None
+    nodes: Vec<(u32, calc.Node)> = []
+    at: Area = Area { r0: 0, c0: 0, r1: 0, c1: 0 }
+}
+
+pub struct Book {
+    sheets: Vec<Sheet> = []
+    pool: Pool = Pool {}
+    looks: Vec<Look> = [Look {}, Look {}]
+    look_ids: Map<Look, u16> = Map.new()
+    fmts: Vec<str> = ["General"]
+    fonts: Vec<str> = ["Calibri"]
+    nodes: Vec<calc.Node> = []
+    formulas: Vec<calc.Formula> = []
+    names: Vec<(str, str, u32)> = []
+    epoch: u32 = 1
+    parsed: u64 = 0
+    depth: u32 = 0
+    need: calc.Spot = calc.Spot { r: 0, c: 0 }
+    wants: u32 = 0xffffffff
+    /// The cell whose formula is being worked out.
+    here: calc.Spot = calc.Spot { r: 0, c: 0 }
+    index: calc.Index = calc.Index {}
+    undo: Vec<Step> = []
+    redo: Vec<Step> = []
+    step: Step = Step { sheet: 0 }
+    dirty: bool = false
+    active: u64 = 0
+    base1904: bool = false
+    /// Parts of the file that cannot be kept, for a warning before saving over it.
+    lost: Vec<str> = []
+    now: f64 = 0.0
+    seed: u64 = 0x9e3779b97f4a7c15
+}
+
+pub fn fresh() -> Book {
+    let b = Book {}
+    b.sheets.push(Sheet { name: "Sheet1" })
+    b
+}
+
+pub fn Book.lose(mut b: Book, what: str) { if !b.lost.contains(what) { b.lost.push(what.clone()) } }
+
+/// Last checks after a file was read.
+pub fn Book.settle(mut b: Book) {
+    if b.base1904 { b.usual_dates() }
+    if b.sheets.len() == 0 { b.sheets.push(Sheet { name: "Sheet1" }) }
+    if b.active >= b.sheets.len() || b.sheets[b.active].hidden { b.active = 0; while b.active + 1 < b.sheets.len() && b.sheets[b.active].hidden { b.active += 1 } }
+}
+
+/// Dates counted from 1904 become the usual kind, so formulas and saving need no second case.
+fn Book.usual_dates(mut b: Book) {
+    b.base1904 = false
+    let date: Vec<bool> = []
+    for l in b.looks { date.push(numfmt.has_day(b.fmts[l.fmt.to_u64()])) }
+    for sh in 0..b.sheets.len() { for c in 0..b.sheets[sh].cols.len() { for r in 0..b.sheets[sh].cols[c].len() {
+        let v = b.sheets[sh].cols[c][r]
+        if v == cell.EMPTY || !date[b.sheets[sh].look(r, c).to_u64()] { continue }
+        if cell.kind(v) == cell.NUM { b.sheets[sh].cols[c][r] = cell.num(std.f64.from_bits(v) + 1462.0) }
+        else if cell.kind(v) == cell.CALC { let i = cell.payload(v); let x = b.formulas[i].value; if cell.kind(x) == cell.NUM { b.formulas[i].value = cell.num(std.f64.from_bits(x) + 1462.0) } }
+    } } }
+}
+
+/// `gone` is in order.
+pub fn Sheet.hide_rows(mut s: Sheet, gone: Vec<u64>) {
+    let v: Vec<u32> = []
+    let k: u64 = 0
+    for r in 0..s.rows() { if k < gone.len() && gone[k] == r { k += 1 } else { v.push(r.to_u32()) } }
+    s.shape.shown = .Some(move v)
+}
+
+// ---- looks
+
+pub fn Book.look_id(mut b: Book, l: Look) -> u16 {
+    if b.look_ids.lookup(l) is .Some(i) { return i }
+    if b.looks.len() > 65000 { return 1 }
+    let i: u16 = if l == (Look {}) { 1 } else { b.looks.push(l); (b.looks.len() - 1).to_u16() }
+    b.look_ids.insert(l, i)
+    i
+}
+
+pub fn Book.fmt_id(mut b: Book, code: str) -> u32 {
+    for i in 0..b.fmts.len() { if b.fmts[i] == code { return i.to_u32() } }
+    b.fmts.push(code.clone())
+    (b.fmts.len() - 1).to_u32()
+}
+
+pub fn Book.font_id(mut b: Book, name: str) -> u16 {
+    for i in 0..b.fonts.len() { if b.fonts[i] == name { return i.to_u16() } }
+    b.fonts.push(name.clone())
+    (b.fonts.len() - 1).to_u16()
+}
+
+// ---- places
+
+@inline
+pub fn Sheet.row(s: Sheet, r: u64) -> u64 {
+    let o: view Vec<u32> = s.shape.row_order
+    if o.len() == 0 { r } else if r < o.len() { o[r].to_u64() } else { r - o.len() + s.top_row }
+}
+
+@inline
+pub fn Sheet.col(s: Sheet, c: u64) -> u64 {
+    let o: view Vec<u32> = s.shape.col_order
+    if o.len() == 0 { c } else if c < o.len() { o[c].to_u64() } else { c - o.len() + s.top_col }
+}
+
+pub fn Sheet.rows(s: Sheet) -> u64 {
+    if s.shape.row_order.len() == 0 && s.file.len() > 0 { std.num.max(s.file[0].rows, s.shape.rows) } else { s.shape.rows }
+}
+
+pub fn Sheet.width(s: Sheet) -> u64 {
+    if s.shape.col_order.len() == 0 && s.file.len() > 0 { std.num.max(s.file[0].width, s.shape.width) } else { s.shape.width }
+}
+
+/// Number of rows on screen order, and the logical row at a place in it.
+pub fn Sheet.lines(s: Sheet) -> u64 { if s.shape.shown is .Some(v) { v.len() } else { s.rows() } }
+pub fn Sheet.line(s: Sheet, i: u64) -> u64 {
+    if s.shape.shown is .Some(v) { if i < v.len() { v[i].to_u64() } else { i - v.len() + s.rows() } } else { i }
+}
+/// The place of a logical row on screen, or of the next visible one.
+pub fn Sheet.line_of(s: Sheet, r: u64) -> u64 {
+    if s.shape.shown is .Some(v) {
+        if r >= s.rows() { return v.len() + r - s.rows() }
+        let lo: u64 = 0
+        let hi = v.len()
+        while lo < hi { let m = (lo + hi) / 2; if v[m].to_u64() < r { lo = m + 1 } else { hi = m } }
+        return lo
+    }
+    r
+}
+
+@inline fn key(r: u64, c: u64) -> u64 { (r << 20) | c }
+
+/// The stored cell. FILE_ stands for a value still in the file.
+@inline
+pub fn Sheet.at(s: Sheet, r: u64, c: u64) -> u64 {
+    let pr = s.row(r)
+    let pc = s.col(c)
+    s.stored(pr, pc)
+}
+
+@inline
+fn Sheet.stored(s: Sheet, pr: u64, pc: u64) -> u64 {
+    if s.file.len() > 0 {
+        if s.over.len() > 0 && s.over.lookup(key(pr, pc)) is .Some(v) { return v }
+        return if pr < s.file[0].rows && pc < s.file[0].width { FILE_ } else { cell.EMPTY }
+    }
+    if pc < s.cols.len() && pr < s.cols[pc].len() { s.cols[pc][pr] } else { cell.EMPTY }
+}
+
+fn Sheet.store(mut s: Sheet, pr: u64, pc: u64, v: u64) {
+    s.top_row = std.num.max(s.top_row, pr + 1)
+    s.top_col = std.num.max(s.top_col, pc + 1)
+    if s.file.len() > 0 {
+        if v == FILE_ { s.over.remove(key(pr, pc)) } else { s.over.insert(key(pr, pc), v) }
+        return
+    }
+    if v == cell.EMPTY && (pc >= s.cols.len() || pr >= s.cols[pc].len()) { return }
+    while s.cols.len() <= pc { s.cols.push([]) }
+    while s.cols[pc].len() < pr { s.cols[pc].push(cell.EMPTY) }
+    if pr == s.cols[pc].len() { s.cols[pc].push(v) } else { s.cols[pc][pr] = v }
+}
+
+fn Sheet.own_look(s: Sheet, pr: u64, pc: u64) -> u16 {
+    if pc < s.looks.len() && pr < s.looks[pc].len() { s.looks[pc][pr] } else { 0 }
+}
+
+pub fn Sheet.store_look(mut s: Sheet, pr: u64, pc: u64, l: u16) {
+    if l == 0 && (pc >= s.looks.len() || pr >= s.looks[pc].len()) { return }
+    s.top_row = std.num.max(s.top_row, pr + 1)
+    s.top_col = std.num.max(s.top_col, pc + 1)
+    while s.looks.len() <= pc { s.looks.push([]) }
+    while s.looks[pc].len() < pr { s.looks[pc].push(0) }
+    if pr == s.looks[pc].len() { s.looks[pc].push(l) } else { s.looks[pc][pr] = l }
+}
+
+/// Look id of a cell after falling back to its row and column.
+pub fn Sheet.look(s: Sheet, r: u64, c: u64) -> u16 {
+    let pr = s.row(r)
+    let pc = s.col(c)
+    let own = s.own_look(pr, pc)
+    if own != 0 { return own }
+    if s.shape.row_looks.len() > 0 && s.shape.row_looks.lookup(pr.to_u32()) is .Some(l) { return l }
+    if s.shape.col_looks.len() > 0 && s.shape.col_looks.lookup(pc.to_u32()) is .Some(l) { return l }
+    0
+}
+
+pub fn Sheet.col_px(s: Sheet, c: u64) -> u64 {
+    (s.shape.widths.lookup(s.col(c).to_u32()) ?? s.default_width).to_u64()
+}
+pub fn Sheet.row_px(s: Sheet, r: u64) -> u64 {
+    if s.shape.heights.len() == 0 { return 20 }
+    (s.shape.heights.lookup(s.row(r).to_u32()) ?? 20).to_u64()
+}
+
+pub fn Sheet.merge_at(s: Sheet, r: u64, c: u64) -> Option<Area> {
+    for m in s.shape.merges { if m.has(r, c) { return .Some(m) } }
+    .None
+}
+
+/// Makes room for a cell while a file is read in; no undo.
+pub fn Sheet.load(mut s: Sheet, r: u64, c: u64, v: u64, look: u16) {
+    if v != cell.EMPTY { s.store(r, c, v) }
+    if look > 1 { s.store_look(r, c, look) }
+    s.shape.rows = std.num.max(s.shape.rows, r + 1)
+    s.shape.width = std.num.max(s.shape.width, c + 1)
+}
+
+/// A whole column at once, for column files.
+pub fn Sheet.take_col(mut s: Sheet, c: u64, move v: Vec<u64>) {
+    while s.cols.len() <= c { s.cols.push([]) }
+    s.top_row = std.num.max(s.top_row, v.len())
+    s.top_col = std.num.max(s.top_col, c + 1)
+    s.shape.width = std.num.max(s.shape.width, c + 1)
+    s.cols[c] = move v
+}
+
+// ---- values
+
+/// A field of a delimited file as a value. Text that a number would change stays text.
+pub fn field(raw: [u8]) -> cell.Val {
+    if raw.len == 0 { return .Empty }
+    if plain_number(raw) is .Some(x) { return .Num(x) }
+    if raw.len == 4 && (raw == b"TRUE" || raw == b"true" || raw == b"True") { return .Bool(true) }
+    if raw.len == 5 && (raw == b"FALSE" || raw == b"false" || raw == b"False") { return .Bool(false) }
+    let s = csv.unquote(raw)
+    if raw[0] == 34 { if plain_number(s) is .Some(x) { return .Num(x) } }
+    if s.len == 0 { return .Empty }
+    .Str(s)
+}
+
+pub fn plain_number(raw: [u8]) -> Option<f64> {
+    let i: u64 = if raw.len > 0 && raw[0] == 45 { 1 } else { 0 }
+    if i >= raw.len || raw.len > 32 { return .None }
+    if raw[i] == 48 && i + 1 < raw.len && raw[i + 1] >= 48 && raw[i + 1] <= 57 { return .None }
+    let digits: u64 = 0
+    let whole: i64 = 0
+    let simple = true
+    for k in i..raw.len {
+        let c = raw[k]
+        if c >= 48 && c <= 57 { digits += 1; if digits < 16 { whole = whole * 10 + (c - 48).to_i64() } }
+        else {
+            simple = false
+            if !(c == 46 || ((c == 101 || c == 69 || c == 45 || c == 43) && digits > 0)) { return .None }
+        }
+    }
+    if digits == 0 { return .None }
+    if simple {
+        if digits > 15 { return .None }
+        return .Some(if i == 1 { -(whole.to_f64()) } else { whole.to_f64() })
+    }
+    let x = std.num.parse_f64_bytes(raw) catch { _ => { return .None } }
+    if x.is_finite() { .Some(x) } else { .None }
+}
+
+/// The value in a cell, with formulas worked out.
+pub fn Book.value(mut b: Book, sh: u64, r: u64, c: u64) -> cell.Val needs { os.C } {
+    let v = b.sheets[sh].at(r, c)
+    b.open(sh, r, c, v)
+}
+
+fn Book.open(mut b: Book, sh: u64, r: u64, c: u64, v0: u64) -> cell.Val needs { os.C } {
+    let v = v0
+    if cell.kind(v) == cell.CALC { v = b.result(cell.payload(v), r, c) }
+    let k = cell.kind(v)
+    if k == cell.NUM { return .Num(std.f64.from_bits(v)) }
+    if k == cell.STR { return .Str(b.pool.str(cell.payload(v))) }
+    if k == cell.BOOL { return .Bool(cell.payload(v) != 0) }
+    if k == cell.ERR { return .Err(cell.payload(v).to_u8()) }
+    if v == FILE_ {
+        let pr = b.sheets[sh].row(r)
+        let pc = b.sheets[sh].col(c)
+        if b.sheets[sh].file.len() > 0 { return field(b.sheets[sh].file[0].raw(pr, pc)) }
+    }
+    .Empty
+}
+
+pub fn Book.pack(mut b: Book, v: cell.Val) -> u64 {
+    match v {
+        .Empty => cell.EMPTY
+        .Num(x) => cell.num(x)
+        .Str(s) => cell.str_at(b.pool.add(s))
+        .Bool(t) => cell.truth(t)
+        .Err(e) => cell.error(e)
+    }
+}
+
+/// What the cell shows. `digits` limits General numbers to the room there is.
+pub fn Book.show(mut b: Book, sh: u64, r: u64, c: u64) -> numfmt.Shown needs { os.C } {
+    let v = b.value(sh, r, c)
+    let l = b.looks[b.sheets[sh].look(r, c).to_u64()]
+    b.render(move v, l.fmt)
+}
+
+pub fn Book.render(b: Book, move v: cell.Val, fmt: u32) -> numfmt.Shown {
+    match v {
+        .Empty => numfmt.Shown { text: "" }
+        .Num(x) => numfmt.format(x, b.fmts[fmt.to_u64()])
+        .Str(s) => numfmt.Shown { text: if fmt == 0 { s } else { numfmt.text(s, b.fmts[fmt.to_u64()]) } }
+        .Bool(t) => numfmt.Shown { text: if t { "TRUE" } else { "FALSE" } }
+        .Err(e) => numfmt.Shown { text: cell.ERRORS[e.to_u64()].clone() }
+    }
+}
+
+/// What the formula bar shows: formulas as typed, dates as dates.
+pub fn Book.source(mut b: Book, sh: u64, r: u64, c: u64) -> str needs { os.C } {
+    let v = b.sheets[sh].at(r, c)
+    if cell.kind(v) == cell.CALC { return "=${b.formula_text(cell.payload(v))}" }
+    let val = b.value(sh, r, c)
+    if val is .Num(x) {
+        let code = b.fmts[b.looks[b.sheets[sh].look(r, c).to_u64()].fmt.to_u64()].clone()
+        if numfmt.is_date(code) && x >= 0.0 && x < 2958466.0 {
+            let f = if x < 1.0 { "h:mm:ss AM/PM" } else if x == x.floor() { "m/d/yyyy" } else { "m/d/yyyy h:mm:ss AM/PM" }
+            return numfmt.format(x, f).text
+        }
+        if code.contains("%") { return "${numfmt.exact(std.f64.from_bits((x * 100.0 * (1.0 + 1e-16)).to_bits()))}%" }
+        return numfmt.exact(x)
+    }
+    b.render(move val, 0).text
+}
+
+// ---- editing
+
+/// Starts an undo step; edits until `finish` belong to it.
+pub fn Book.begin(mut b: Book, sh: u64, at: Area) {
+    b.step = Step { sheet: sh, at }
+}
+
+/// Keeps the sheet's shape in the step before it changes.
+pub fn Book.keep_shape(mut b: Book, sh: u64) {
+    if b.step.shape is .None { b.step.shape = .Some(b.sheets[sh].shape.clone()) }
+}
+
+pub fn Book.finish(mut b: Book) {
+    let s = std.mem.replace(mut b.step, Step { sheet: 0 })
+    if s.edits.len() == 0 && s.shape is .None && s.nodes.len() == 0 { return }
+    b.redo.clear()
+    b.touched(s)
+    b.undo.push(move s)
+    if b.undo.len() > 100 { b.undo.try_remove(0) }
+    b.dirty = true
+}
+
+/// Formulas are worked out again only when something they read has changed.
+fn Book.touched(mut b: Book, s: Step) {
+    if b.formulas.len() == 0 { return }
+    b.parse_all()
+    let hit = s.shape is .Some(_) || s.nodes.len() > 0 || s.edits.len() > 256
+    if !hit {
+        let box = Area { r0: 0xffffffffffff, c0: 0xffffffffffff, r1: 0, c1: 0 }
+        for e in s.edits {
+            let r = b.logical_row(s.sheet, e.row.to_u64())
+            let c = b.logical_col(s.sheet, e.col.to_u64())
+            box = Area { r0: std.num.min(box.r0, r), c0: std.num.min(box.c0, c), r1: std.num.max(box.r1, r), c1: std.num.max(box.c1, c) }
+        }
+        hit = calc.reads(b.nodes, s.sheet, box)
+    }
+    if hit { b.epoch += 1 }
+}
+
+fn Book.logical_row(b: Book, sh: u64, pr: u64) -> u64 {
+    let o: view Vec<u32> = b.sheets[sh].shape.row_order
+    for i in 0..o.len() { if o[i].to_u64() == pr { return i } }
+    pr
+}
+fn Book.logical_col(b: Book, sh: u64, pc: u64) -> u64 {
+    let o: view Vec<u32> = b.sheets[sh].shape.col_order
+    for i in 0..o.len() { if o[i].to_u64() == pc { return i } }
+    pc
+}
+
+fn Book.log(mut b: Book, sh: u64, pr: u64, pc: u64) {
+    let e = Edit { row: pr.to_u32(), col: pc.to_u32(), look: b.sheets[sh].own_look(pr, pc), cell: b.sheets[sh].stored(pr, pc) }
+    b.step.edits.push(e)
+}
+
+fn Book.grow(mut b: Book, sh: u64, r: u64, c: u64) {
+    let rows = b.sheets[sh].rows()
+    let width = b.sheets[sh].width()
+    if r < rows && c < width && (r < b.sheets[sh].shape.rows || b.sheets[sh].shape.row_order.len() == 0) { return }
+    b.keep_shape(sh)
+    b.sheets[sh].grow(r, c)
+}
+
+fn Sheet.grow(mut s: Sheet, r: u64, c: u64) {
+    let rows = s.rows()
+    let width = s.width()
+    // A permuted sheet gives new rows and columns stored indexes nobody used.
+    if s.shape.row_order.len() > 0 { while s.shape.row_order.len() <= r { s.shape.row_order.push(s.top_row.to_u32()); s.top_row += 1 } }
+    if s.shape.col_order.len() > 0 { while s.shape.col_order.len() <= c { s.shape.col_order.push(s.top_col.to_u32()); s.top_col += 1 } }
+    s.shape.rows = std.num.max(rows, r + 1)
+    s.shape.width = std.num.max(width, c + 1)
+}
+
+pub fn Book.put(mut b: Book, sh: u64, r: u64, c: u64, v: u64) {
+    if v == cell.EMPTY && (r >= b.sheets[sh].rows() || c >= b.sheets[sh].width()) { return }
+    b.grow(sh, r, c)
+    let pr = b.sheets[sh].row(r)
+    let pc = b.sheets[sh].col(c)
+    b.log(sh, pr, pc)
+    b.sheets[sh].store(pr, pc, v)
+}
+
+pub fn Book.put_look(mut b: Book, sh: u64, r: u64, c: u64, l: u16) {
+    b.grow(sh, r, c)
+    let pr = b.sheets[sh].row(r)
+    let pc = b.sheets[sh].col(c)
+    if b.sheets[sh].own_look(pr, pc) == l { return }
+    b.log(sh, pr, pc)
+    b.sheets[sh].store_look(pr, pc, l)
+}
+
+/// Typed text into a cell, as Excel reads it. False when a formula does not parse.
+pub fn Book.enter(mut b: Book, sh: u64, r: u64, c: u64, text: str) -> bool {
+    let id = b.sheets[sh].look(r, c)
+    let code = b.fmts[b.looks[id.to_u64()].fmt.to_u64()].clone()
+    if code == "@" { b.put(sh, r, c, if text.len == 0 { cell.EMPTY } else { cell.str_at(b.pool.add(text)) }); return true }
+    if text.len > 1 && text.byte(0) == 61 {
+        let f = b.add_formula(text[1..text.len], sh)
+        if f == NONE { return false }
+        b.put(sh, r, c, cell.calc(f.to_u64()))
+        return true
+    }
+    let got = entry.read(text, code, b.now)
+    b.put(sh, r, c, b.pack(got.val))
+    if got.fmt.len > 0 && (code == "General" || (numfmt.is_date(got.fmt) && !numfmt.is_date(code))) {
+        let l = b.looks[id.to_u64()]
+        l.fmt = b.fmt_id(got.fmt)
+        b.put_look(sh, r, c, b.look_id(l))
+    }
+    true
+}
+
+fn Book.swap(mut b: Book, move s: Step) -> Step {
+    let back = Step { sheet: s.sheet, at: s.at }
+    let sh = s.sheet
+    let i = s.edits.len()
+    while i > 0 {
+        i -= 1
+        let e = s.edits[i]
+        let pr = e.row.to_u64()
+        let pc = e.col.to_u64()
+        back.edits.push(Edit { look: b.sheets[sh].own_look(pr, pc), cell: b.sheets[sh].stored(pr, pc), ..e })
+        b.sheets[sh].store(pr, pc, e.cell)
+        b.sheets[sh].store_look(pr, pc, e.look)
+    }
+    if std.mem.take(mut s.shape) is .Some(old) { back.shape = .Some(std.mem.replace(mut b.sheets[sh].shape, old)) }
+    let k = s.nodes.len()
+    while k > 0 {
+        k -= 1
+        let n = s.nodes[k]
+        back.nodes.push((n.0, b.nodes[n.0.to_u64()]))
+        b.nodes[n.0.to_u64()] = n.1
+    }
+    b.touched(back)
+    b.dirty = true
+    back
+}
+
+/// Takes back the last step and returns where it happened.
+pub fn Book.undo_step(mut b: Book) -> Option<(u64, Area)> {
+    let s = b.undo.pop() ?? { return .None }
+    let back = b.swap(move s)
+    let at = (back.sheet, back.at)
+    b.redo.push(move back)
+    .Some(at)
+}
+
+pub fn Book.redo_step(mut b: Book) -> Option<(u64, Area)> {
+    let s = b.redo.pop() ?? { return .None }
+    let back = b.swap(move s)
+    let at = (back.sheet, back.at)
+    b.undo.push(move back)
+    .Some(at)
+}
+
+/// Cuts an area down to the part of the sheet in use.
+pub fn Sheet.used(s: Sheet, a: Area) -> Area {
+    Area { r0: a.r0, c0: a.c0, r1: std.num.min(a.r1, std.num.max(s.rows(), 1) - 1), c1: std.num.min(a.c1, std.num.max(s.width(), 1) - 1) }
+}
+
+fn identity(n: u64) -> Vec<u32> {
+    let v = Vec.with_capacity<u32>(n)
+    for i in 0..n { v.push(i.to_u32()) }
+    v
+}
+
+fn Sheet.permute(mut s: Sheet) needs { os.C } {
+    s.finish_reading()
+    s.top_row = std.num.max(s.top_row, s.rows())
+    s.top_col = std.num.max(s.top_col, s.width())
+    s.shape.rows = s.rows()
+    s.shape.width = s.width()
+    if s.shape.row_order.len() == 0 && s.shape.rows > 0 { s.shape.row_order = identity(s.shape.rows) }
+    if s.shape.col_order.len() == 0 && s.shape.width > 0 { s.shape.col_order = identity(s.shape.width) }
+}
+
+pub fn Sheet.finish_reading(mut s: Sheet) needs { os.C } {
+    if s.file.len() > 0 { while !s.file[0].done() { s.file[0].scan(1u64 << 28) } }
+}
+
+fn Sheet.blank_cols(mut s: Sheet, c0: u64, c1: u64) needs { os.C } {
+    s.permute()
+    for c in c0..c1 + 1 {
+        let w = s.shape.widths.lookup(s.col(c).to_u32())
+        s.shape.col_order[c] = s.top_col.to_u32()
+        if w is .Some(x) { s.shape.widths.insert(s.top_col.to_u32(), x) }
+        s.top_col += 1
+    }
+}
+
+/// Clears values in an area.
+pub fn Book.clear(mut b: Book, sh: u64, a0: Area) needs { os.C } {
+    let a = b.sheets[sh].used(a0)
+    if a.r1 - std.num.min(a.r0, a.r1) > 200000 && a.r0 == 0 && a.r1 + 1 == b.sheets[sh].rows() {
+        // A whole long column: put an unused one in its place.
+        b.keep_shape(sh)
+        b.sheets[sh].blank_cols(a.c0, a.c1)
+        return
+    }
+    for r in a.r0..a.r1 + 1 { for c in a.c0..a.c1 + 1 { if b.sheets[sh].at(r, c) != cell.EMPTY { b.put(sh, r, c, cell.EMPTY) } } }
+}
+
+/// Inserts (`n` > 0) or deletes rows or columns at a place.
+pub fn Book.shift(mut b: Book, sh: u64, at: u64, n: u64, rows: bool, insert: bool) needs { os.C } {
+    b.parse_all()
+    b.keep_shape(sh)
+    b.sheets[sh].shift(at, n, rows, insert)
+    b.shift_refs(sh, at, n, rows, insert)
+}
+
+fn Sheet.fresh_id(mut s: Sheet, rows: bool) -> u32 {
+    if rows { s.top_row += 1; (s.top_row - 1).to_u32() } else { s.top_col += 1; (s.top_col - 1).to_u32() }
+}
+
+fn Sheet.shift(mut s: Sheet, at: u64, n: u64, rows: bool, insert: bool) needs { os.C } {
+    s.permute()
+    let order = if rows { std.mem.take(mut s.shape.row_order) } else { std.mem.take(mut s.shape.col_order) }
+    let next: Vec<u32> = Vec.with_capacity<u32>(order.len() + n)
+    if insert {
+        while order.len() < at { order.push(s.fresh_id(rows)) }
+        for i in 0..at { next.push(order[i]) }
+        for _ in 0..n { next.push(s.fresh_id(rows)) }
+        for i in at..order.len() { next.push(order[i]) }
+        // New rows and columns look like the one before them.
+        if at > 0 {
+            for i in at..at + n {
+                if rows { if s.shape.row_looks.lookup(next[at - 1]) is .Some(l) { s.shape.row_looks.insert(next[i], l) } }
+                else {
+                    if s.shape.col_looks.lookup(next[at - 1]) is .Some(l) { s.shape.col_looks.insert(next[i], l) }
+                    if s.shape.widths.lookup(next[at - 1]) is .Some(w) { s.shape.widths.insert(next[i], w) }
+                }
+            }
+        }
+    } else {
+        for i in 0..order.len() { if i < at || i >= at + n { next.push(order[i]) } }
+    }
+    if rows { s.shape.rows = next.len(); s.shape.row_order = move next } else { s.shape.width = next.len(); s.shape.col_order = move next }
+    let merges = std.mem.take(mut s.shape.merges)
+    for m in merges {
+        let lo = if rows { m.r0 } else { m.c0 }
+        let hi = if rows { m.r1 } else { m.c1 }
+        let moved = calc.moved(lo, hi, at, n, insert)
+        if moved is .Some(x) {
+            let k = if rows { Area { r0: x.0, r1: x.1, ..m } } else { Area { c0: x.0, c1: x.1, ..m } }
+            if !k.one() { s.shape.merges.push(k) }
+        }
+    }
+    if rows { if std.mem.take(mut s.shape.shown) is .Some(v) {
+        let kept: Vec<u32> = []
+        let placed = !insert
+        for r in v {
+            if !placed && r.to_u64() >= at { placed = true; for i in 0..n { kept.push((at + i).to_u32()) } }
+            if r.to_u64() < at { kept.push(r) }
+            else if insert { kept.push(r + n.to_u32()) }
+            else if r.to_u64() >= at + n { kept.push(r - n.to_u32()) }
+        }
+        s.shape.shown = .Some(move kept)
+    } }
+}
+
+/// Orders rows r0..=r1 by a column; numbers, then text, then booleans, blanks last.
+pub fn Book.sort(mut b: Book, sh: u64, a0: Area, col: u64, down: bool) needs { os.C } {
+    b.sheets[sh].finish_reading()
+    let a = b.sheets[sh].used(a0)
+    if a.r0 >= a.r1 { return }
+    b.keep_shape(sh)
+    b.sheets[sh].permute()
+    b.sheets[sh].shape.shown = .None
+    let nums: Vec<(f64, u32)> = []
+    let texts: Vec<(str, u32)> = []
+    let rest: Vec<u32> = []
+    let blank: Vec<u32> = []
+    for r in a.r0..a.r1 + 1 {
+        match b.value(sh, r, col) {
+            .Num(x) => nums.push((x, r.to_u32()))
+            .Str(s) => texts.push((std.text.lower(s), r.to_u32()))
+            .Empty => blank.push(r.to_u32())
+            _ => rest.push(r.to_u32())
+        }
+    }
+    // The old place breaks ties, which keeps the sort stable either way.
+    nums.sort_by { x, y => if x.0 != y.0 { if down { calc.order(y.0, x.0) } else { calc.order(x.0, y.0) } } else { x.1.cmp(y.1) } }
+    texts.sort_by { x, y => if x.0 != y.0 { if down { y.0.cmp(x.0) } else { x.0.cmp(y.0) } } else { x.1.cmp(y.1) } }
+    let from: Vec<u32> = Vec.with_capacity<u32>(a.r1 - a.r0 + 1)
+    if down { from.append_copy(rest) }
+    if down { for t in texts { from.push(t.1) } }
+    for x in nums { from.push(x.1) }
+    if !down { for t in texts { from.push(t.1) } }
+    if !down { from.append_copy(rest) }
+    from.append_copy(blank)
+    let whole = a.c0 == 0 && a.c1 + 1 >= b.sheets[sh].width()
+    if whole {
+        let old = b.sheets[sh].shape.row_order.clone()
+        for i in 0..from.len() { b.sheets[sh].shape.row_order[a.r0 + i] = old[from[i].to_u64()] }
+        b.follow(sh, a, from)
+        return
+    }
+    // Part of the sheet: move the cells themselves.
+    let cells: Vec<(u64, u16)> = []
+    for f in from { for c in a.c0..a.c1 + 1 {
+        let v = b.sheets[sh].at(f.to_u64(), c)
+        cells.push((if v == FILE_ { b.pack(b.value(sh, f.to_u64(), c)) } else { v }, b.sheets[sh].look(f.to_u64(), c)))
+    } }
+    let k: u64 = 0
+    for r in a.r0..a.r1 + 1 { for c in a.c0..a.c1 + 1 {
+        b.put(sh, r, c, cells[k].0)
+        b.put_look(sh, r, c, cells[k].1)
+        k += 1
+    } }
+    b.follow(sh, a, from)
+}
+
+/// After rows moved, relative references in them point where they did before relative to the row.
+fn Book.follow(mut b: Book, sh: u64, a: Area, from: Vec<u32>) needs { os.C } {
+    if b.formulas.len() == 0 { return }
+    for i in 0..from.len() {
+        let r = a.r0 + i
+        if from[i].to_u64() == r { continue }
+        for c in a.c0..std.num.min(a.c1 + 1, b.sheets[sh].width()) {
+            let v = b.sheets[sh].at(r, c)
+            if cell.kind(v) == cell.CALC {
+                let f = b.copy_formula(cell.payload(v), sh, r.to_i64() - from[i].to_i64(), 0)
+                b.put(sh, r, c, cell.calc(f))
+            }
+        }
+    }
+}
+
+/// A cell to paste at another place: formulas move their relative references.
+pub fn Book.carry(mut b: Book, sh: u64, r: u64, c: u64, dr: i64, dc: i64) -> u64 needs { os.C } {
+    let v = b.sheets[sh].at(r, c)
+    if v == FILE_ { return b.pack(b.value(sh, r, c)) }
+    if cell.kind(v) == cell.CALC { return cell.calc(b.copy_formula(cell.payload(v), sh, dr, dc)) }
+    v
+}

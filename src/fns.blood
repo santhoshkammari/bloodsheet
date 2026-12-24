@@ -1,0 +1,959 @@
+/// The worksheet functions. Numbers follow calc.FUNCS.
+namespace fns
+
+/// Running totals over arguments.
+struct Acc { sum: f64 = 0.0, n: u64 = 0, filled: u64 = 0, blank: u64 = 0, lo: f64 = 1e308, hi: f64 = -1e308, prod: f64 = 1.0, sq: f64 = 0.0, keep: bool = false, all: Vec<f64> = [], bad: Option<u8> = .None }
+
+@inline
+fn Acc.add(mut a: Acc, x: f64) {
+    a.sum += x
+    a.n += 1
+    a.filled += 1
+    if x < a.lo { a.lo = x }
+    if x > a.hi { a.hi = x }
+    a.prod = a.prod * x
+    a.sq += x * x
+    if a.keep { a.all.push(x) }
+}
+
+fn Acc.take(mut a: Acc, v: cell.Val, direct: bool) {
+    match v {
+        .Num(x) => a.add(x)
+        .Empty => a.blank += 1
+        .Str(s) => {
+            a.filled += 1
+            if s.len == 0 { a.blank += 1 }
+            if direct { if calc.parse_number(s) is .Some(x) { a.filled -= 1; a.add(x) } else { a.bad = .Some(cell.VALUE) } }
+        }
+        .Bool(t) => { if direct { a.add(if t { 1.0 } else { 0.0 }) } else { a.filled += 1 } }
+        .Err(e) => { a.filled += 1; if a.bad is .None { a.bad = .Some(e) } }
+    }
+}
+
+fn Acc.walk(mut a: Acc, mut b: book.Book, v: calc.V) needs { os.C } {
+    match v {
+        .One(x) => a.take(x, true)
+        .Grid(_, g) => { for x in g { a.take(x, false) } }
+        .Cells(s, whole) => {
+            let u = b.sheets[s].used(whole)
+            if u.r1 < u.r0 || u.c1 < u.c0 { return }
+            // Row by row, so a file is read once from front to back.
+            for r in u.r0..u.r1 + 1 { for c in u.c0..u.c1 + 1 {
+                let raw = b.sheets[s].at(r, c)
+                if cell.kind(raw) == cell.NUM { a.add(std.f64.from_bits(raw)) }
+                else if raw == cell.EMPTY { a.blank += 1 }
+                else { a.take(b.value(s, r, c), false) }
+                if b.wants != 0xffffffff { return }
+            } }
+        }
+    }
+}
+
+fn total(mut b: book.Book, args: Vec<u32>, from: u64, keep: bool) -> Acc needs { os.C } {
+    let a = Acc { keep }
+    for i in from..args.len() { let v = calc.eval(mut b, args[i]); a.walk(mut b, v) }
+    a
+}
+
+/// What a criterion such as ">=5" or "north*" asks for.
+struct Test { op: u8, val: cell.Val, wild: bool }
+
+fn test_of(v: cell.Val) -> Test {
+    if v is .Str(s) {
+        let op: u8 = 0
+        let at: u64 = 0
+        for o in [(1u8, "<>"), (2u8, "<="), (3u8, ">="), (0u8, "="), (4u8, "<"), (5u8, ">")] { if s.starts_with(o.1) { op = o.0; at = o.1.len; break } }
+        let t: str = s[at..s.len].clone()
+        if t.len == 0 { return Test { op, val: if at > 0 { .Empty } else { .Str("") }, wild: false } }
+        let got = entry.read(t, "General", 45000.0).val
+        if got is .Str(_) { return Test { op, wild: t.contains("*") || t.contains("?"), val: .Str(std.text.lower(t)) } }
+        return Test { op, val: got, wild: false }
+    }
+    Test { op: 0, val: v.clone(), wild: false }
+}
+
+/// * and ? patterns, ~ to escape them; both sides are lower case already.
+fn like(p: [u8], s: [u8]) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    let star: u64 = 0xffffffff
+    let mark: u64 = 0
+    while j < s.len {
+        if i < p.len && p[i] == 42 { star = i; mark = j; i += 1; continue }
+        let esc = i + 1 < p.len && p[i] == 126
+        let c: u8 = if esc { p[i + 1] } else if i < p.len { p[i] } else { 0 }
+        if i < p.len && (c == s[j] || (c == 63 && !esc)) {
+            // ? is one character, not one byte.
+            j += if c == 63 && !esc { std.num.max(std.text.scalar_len(s[j]), 1) } else { 1 }
+            i += if esc { 2 } else { 1 }
+            continue
+        }
+        if star == 0xffffffff { return false }
+        i = star + 1
+        mark += 1
+        j = mark
+    }
+    while i < p.len && p[i] == 42 { i += 1 }
+    i == p.len
+}
+
+fn Test.ok(t: Test, v: cell.Val) -> bool {
+    if t.val is .Empty { let none = v is .Empty; return if t.op == 1 { !none } else { none } }
+    if t.val is .Num(x) {
+        // Only numbers, and text that reads as one, compare with a number.
+        let y = match v { .Num(n) => n, .Str(s) => if t.op < 2 { calc.parse_number(s) ?? { return t.op == 1 } } else { return false }, _ => { return t.op == 1 } }
+        return match t.op { 0 => y == x, 1 => y != x, 2 => y <= x, 3 => y >= x, 4 => y < x, _ => y > x }
+    }
+    if t.val is .Str(p) {
+        if p.len == 0 { return match v { .Empty => true, .Str(s) => s.len == 0, _ => false } }
+        if v is .Str(s) {
+            let l = std.text.lower(s)
+            if t.op < 2 { return (if t.wild { like(p, l) } else { l == p }) == (t.op == 0) }
+            return match t.op { 2 => l <= p, 3 => l >= p, 4 => l < p, _ => l > p }
+        }
+        return t.op == 1
+    }
+    (calc.compare(v, t.val) == 0) == (t.op != 1)
+}
+
+/// SUMIFS and family: `sum` is the range added up, the rest come in range, test pairs.
+fn sum_ifs(mut b: book.Book, sum: calc.V, pairs: Vec<u32>, from: u64, kind: u8) -> calc.V needs { os.C } {
+    let ranges: Vec<calc.V> = []
+    let tests: Vec<Test> = []
+    let i = from
+    while i + 1 < pairs.len() {
+        ranges.push(calc.eval(mut b, pairs[i]))
+        let w = calc.eval(mut b, pairs[i + 1])
+        tests.push(test_of(calc.single(mut b, w)))
+        i += 2
+    }
+    if ranges.len() == 0 || i != pairs.len() { return calc.err(cell.VALUE) }
+    let rows: u64 = 0
+    let width: u64 = 0
+    for r in ranges { let z = calc.size(b, r); rows = std.num.max(rows, z.0); width = std.num.max(width, z.1) }
+    let a = Acc {}
+    for r in 0..rows { for c in 0..width {
+        let ok = true
+        for k in 0..ranges.len() { if !tests[k].ok(calc.pick(mut b, ranges[k], r, c)) { ok = false; break } }
+        if ok { if kind == 2 { a.n += 1 } else { a.take(calc.pick(mut b, sum, r, c), false) } }
+        if b.wants != 0xffffffff { return .One(.Empty) }
+    } }
+    if kind == 2 { return calc.num(a.n.to_f64()) }
+    if a.bad is .Some(e) { return calc.err(e) }
+    match kind {
+        0 => calc.num(a.sum)
+        1 => if a.n == 0 { calc.err(cell.DIV0) } else { calc.num(a.sum / a.n.to_f64()) }
+        3 => calc.num(if a.n == 0 { 0.0 } else { a.hi })
+        _ => calc.num(if a.n == 0 { 0.0 } else { a.lo })
+    }
+}
+
+fn hash_of(v: cell.Val) -> u64 {
+    match v {
+        .Num(x) => (if x == 0.0 { 0.0 } else { x }).to_bits()
+        .Str(s) => {
+            let h: u64 = 0xcbf29ce484222325
+            let l = std.text.lower(s)
+            let lb: [u8] = l
+            for c in lb { h = (h ^ c.to_u64()).wrapping_mul(0x100000001b3) }
+            h
+        }
+        .Bool(t) => if t { 1 } else { 2 }
+        _ => 3
+    }
+}
+
+/// Place of `want` in a row or column. mode 0 exact, 1 last not above, -1 last not below (descending).
+fn find(mut b: book.Book, want: cell.Val, v: calc.V, mode: i64, wild: bool) -> Option<u64> needs { os.C } {
+    let z = calc.size(b, v)
+    let tall = z.1 <= 1
+    let n = if tall { z.0 } else { z.1 }
+    if mode != 0 {
+        // Binary search; blanks at the end count as large.
+        let lo: u64 = 0
+        let hi = n
+        while lo < hi {
+            let m = (lo + hi) / 2
+            let x = if tall { calc.pick(mut b, v, m, 0) } else { calc.pick(mut b, v, 0, m) }
+            let c = if x is .Empty { 1 } else { calc.compare(x, want) * mode }
+            if c <= 0 { lo = m + 1 } else { hi = m }
+        }
+        return if lo == 0 { .None } else { .Some(lo - 1) }
+    }
+    if want is .Str(s) { if wild && (s.contains("*") || s.contains("?")) {
+        let p = std.text.lower(s)
+        for i in 0..n {
+            let x = if tall { calc.pick(mut b, v, i, 0) } else { calc.pick(mut b, v, 0, i) }
+            if x is .Str(t) { if like(p, std.text.lower(t)) { return .Some(i) } }
+        }
+        return .None
+    } }
+    if tall && n > 64 { if v is .Cells(s, a) {
+        let x: view calc.Index = b.index
+        if !(x.sheet == s && x.col == a.c0 && x.r0 == a.r0 && x.r1 == a.r1 && x.epoch == b.epoch) {
+            let rows: Map<u64, u32> = Map.with_capacity<u64, u32>(n)
+            for i in 0..n {
+                let h = hash_of(calc.pick(mut b, v, i, 0))
+                if !rows.contains(h) { rows.insert(h, i.to_u32()) }
+            }
+            if b.wants != 0xffffffff { return .None }
+            b.index = calc.Index { sheet: s, col: a.c0, r0: a.r0, r1: a.r1, epoch: b.epoch, rows }
+        }
+        let i = b.index.rows.lookup(hash_of(want)) ?? { return .None }
+        if calc.compare(calc.pick(mut b, v, i.to_u64(), 0), want) == 0 { return .Some(i.to_u64()) }
+    } }
+    for i in 0..n {
+        let x = if tall { calc.pick(mut b, v, i, 0) } else { calc.pick(mut b, v, 0, i) }
+        if !(x is .Empty) && calc.compare(x, want) == 0 { return .Some(i) }
+    }
+    .None
+}
+
+/// One cell of a result, kept as a reference when it is one.
+fn cell_in(v: calc.V, r: u64, c: u64) -> calc.V {
+    match v {
+        .Cells(s, a) => if a.r0 + r > a.r1 || a.c0 + c > a.c1 { calc.err(cell.REF) } else { .Cells(s, book.Area { r0: a.r0 + r, c0: a.c0 + c, r1: a.r0 + r, c1: a.c0 + c }) }
+        .Grid(w, g) => if c < w && r * w + c < g.len() { .One(g[r * w + c].clone()) } else { calc.err(cell.REF) }
+        .One(x) => if r == 0 && c == 0 { .One(x.clone()) } else { calc.err(cell.REF) }
+    }
+}
+
+pub fn round_to(x: f64, places: i64, how: u8) -> f64 {
+    let p = std.f64.pow(10.0, places.abs().to_f64())
+    let y = if places >= 0 { x.abs() * p } else { x.abs() / p }
+    // Nudged by a rounding error so 2.675 rounds the way it reads.
+    let near = y * (1.0 + 2.5e-16)
+    let r = match how { 0 => (near + 0.5).floor(), 1 => (y * (1.0 - 2.5e-16)).ceil(), _ => near.floor() }
+    let z = if places >= 0 { r / p } else { r * p }
+    if x < 0.0 { -z } else { z }
+}
+
+fn gcd(a: f64, b: f64) -> f64 { let x = a; let y = b; while y > 0.0 { let t = x - y * (x / y).floor(); x = y; y = t }; x }
+
+fn percentile(mut v: Vec<f64>, p: f64) -> calc.V {
+    if v.len() == 0 || p < 0.0 || p > 1.0 { return calc.err(cell.NUMERR) }
+    v.sort_by { x, y => calc.order(x, y) }
+    let k = p * (v.len() - 1).to_f64()
+    let i = k.floor().to_u64()
+    let lo = v[i]
+    if i + 1 >= v.len() { return calc.num(lo) }
+    calc.num(lo + (v[i + 1] - lo) * (k - k.floor()))
+}
+
+fn chars(s: str) -> Vec<u64> {
+    let at: Vec<u64> = []
+    let b: [u8] = s
+    for i in 0..b.len { if (b[i] & 0xc0) != 0x80 { at.push(i) } }
+    at.push(b.len)
+    at
+}
+
+/// Characters from..from+n of a text.
+fn part(s: str, from: u64, n: u64) -> str {
+    let at = chars(s)
+    let last = at.len() - 1
+    let i = std.num.min(from, last)
+    let j = std.num.min(i + std.num.min(n, last), last)
+    s[at[i]..at[j]].clone()
+}
+
+fn char_at(s: str, byte: u64) -> u64 { chars(s[0..byte]).len() - 1 }
+
+fn stat(f: u8, a: Acc) -> calc.V {
+    let n = a.n.to_f64()
+    match f {
+        0 => calc.num(a.sum)
+        1 => if a.n == 0 { calc.err(cell.DIV0) } else { calc.num(a.sum / n) }
+        2 => calc.num(n)
+        3 => calc.num(a.filled.to_f64())
+        5 => calc.num(if a.n == 0 { 0.0 } else { a.lo })
+        6 => calc.num(if a.n == 0 { 0.0 } else { a.hi })
+        7 => calc.num(if a.n == 0 { 0.0 } else { a.prod })
+        10 | 11 | 12 | 13 => {
+            let less = if f == 10 || f == 12 { 1.0 } else { 0.0 }
+            if n - less <= 0.0 { return calc.err(cell.DIV0) }
+            let mean = a.sum / n
+            let sq: f64 = 0.0
+            for x in a.all { sq += (x - mean) * (x - mean) }
+            let v = sq / (n - less)
+            calc.num(if f < 12 { v.sqrt() } else { v })
+        }
+        _ => calc.err(cell.VALUE)
+    }
+}
+
+pub fn call(mut b: book.Book, f: u8, args: Vec<u32>) -> calc.V needs { os.C } {
+    let n = args.len()
+    // Totals over any number of arguments.
+    if f <= 13 || f == 19 {
+        if f != 2 && f != 3 && f != 4 && n == 0 { return calc.err(cell.VALUE) }
+        let a = total(mut b, args, 0, f >= 8 && f != 19)
+        if f == 2 { return calc.num(a.n.to_f64()) }
+        if f == 3 { return calc.num(a.filled.to_f64()) }
+        if f == 4 {
+            // Cells past the used area are blank too.
+            let v = calc.eval(mut b, args[0])
+            if v is .Cells(s, r) { return calc.num(((r.r1 - r.r0 + 1) * (r.c1 - r.c0 + 1)).to_f64() - a.filled.to_f64()) }
+            return calc.num(a.blank.to_f64())
+        }
+        if a.bad is .Some(e) { return calc.err(e) }
+        if f == 19 { return calc.num(a.sq) }
+        if f == 8 { return percentile(mut a.all, 0.5) }
+        if f == 9 {
+            let seen: Map<u64, u32> = Map.new()
+            let best = 0.0
+            let most: u32 = 1
+            for x in a.all { seen.insert(x.to_bits(), (seen.lookup(x.to_bits()) ?? 0) + 1) }
+            for x in a.all { let k = seen.lookup(x.to_bits()) ?? 0; if k > most { most = k; best = x } }
+            return if most < 2 { calc.err(cell.NA) } else { calc.num(best) }
+        }
+        return stat(f, a)
+    }
+    match f {
+        20 => {
+            let acc = calc.eval(mut b, args[0])
+            for i in 1..n { let v = calc.eval(mut b, args[i]); if calc.size(b, v) != calc.size(b, acc) { return calc.err(cell.VALUE) }; acc = calc.zip(mut b, 9, acc, v) }
+            let a = Acc {}
+            a.walk(mut b, acc)
+            return if a.bad is .Some(e) { calc.err(e) } else { calc.num(a.sum) }
+        }
+        21 => {
+            let k = arg(mut b, args, 0).round().to_i64()
+            if k > 100 { k -= 100 }
+            let map: [u8; 11] = [1, 2, 3, 6, 5, 7, 10, 11, 0, 12, 13]
+            if k < 1 || k > 11 { return calc.err(cell.VALUE) }
+            let a = visible(mut b, args)
+            if a.bad is .Some(e) { return calc.err(e) }
+            return stat(map[(k - 1).to_u64()], a)
+        }
+        22 | 26 => {
+            if n < 2 { return calc.err(cell.VALUE) }
+            let sum = calc.eval(mut b, args[if n > 2 { 2 } else { 0 }])
+            // The sum range takes its size from the tested one.
+            if sum is .Cells(s, a) { sum = .Cells(s, book.Area { r0: a.r0, c0: a.c0, r1: 0xffffffff, c1: 0xffff }) }
+            return sum_ifs(mut b, sum, [args[0], args[1]], 0, if f == 22 { 0 } else { 1 })
+        }
+        24 | 25 => { return sum_ifs(mut b, .One(.Empty), args, 0, 2) }
+        23 | 27 | 28 | 29 => {
+            if n < 3 { return calc.err(cell.VALUE) }
+            let sum = calc.eval(mut b, args[0])
+            return sum_ifs(mut b, sum, args, 1, match f { 23 => 0, 27 => 1, 28 => 3, _ => 4 })
+        }
+        14 | 15 | 17 | 18 => {
+            if n < 2 { return calc.err(cell.VALUE) }
+            let a = Acc { keep: true }
+            let v = calc.eval(mut b, args[0])
+            a.walk(mut b, v)
+            if a.bad is .Some(e) { return calc.err(e) }
+            let k = arg(mut b, args, 1)
+            if f == 17 { return percentile(mut a.all, k) }
+            if f == 18 { return percentile(mut a.all, k.floor() / 4.0) }
+            if k < 1.0 || k > a.n.to_f64() { return calc.err(cell.NUMERR) }
+            a.all.sort_by { x, y => calc.order(x, y) }
+            let i = k.ceil().to_u64()
+            return calc.num(if f == 14 { a.all[a.all.len() - i] } else { a.all[i - 1] })
+        }
+        16 => {
+            if n < 2 { return calc.err(cell.VALUE) }
+            let x = arg(mut b, args, 0)
+            let a = Acc { keep: true }
+            let v = calc.eval(mut b, args[1])
+            a.walk(mut b, v)
+            let up = n > 2 && arg(mut b, args, 2) != 0.0
+            let place: u64 = 1
+            let found = false
+            for y in a.all { if y == x { found = true } else if (y > x) != up { place += 1 } }
+            return if found { calc.num(place.to_f64()) } else { calc.err(cell.NA) }
+        }
+        30 => {
+            if n < 2 { return calc.err(cell.VALUE) }
+            let v = one(mut b, args, 0)
+            let t = match truthy(v) { .Ok(t) => t, .Err(e) => { return calc.err(e) } }
+            if t { return calc.eval(mut b, args[1]) }
+            return if n > 2 { calc.eval(mut b, args[2]) } else { calc.truth(false) }
+        }
+        31 => {
+            let i: u64 = 0
+            while i + 1 < n {
+                match truthy(one(mut b, args, i)) { .Ok(t) => { if t { return calc.eval(mut b, args[i + 1]) } }, .Err(e) => { return calc.err(e) } }
+                i += 2
+            }
+            return calc.err(cell.NA)
+        }
+        32 | 33 => {
+            if n < 2 { return calc.err(cell.VALUE) }
+            let v = calc.eval(mut b, args[0])
+            if calc.single(mut b, v) is .Err(e) { if f == 32 || e == cell.NA { return calc.eval(mut b, args[1]) } }
+            return v
+        }
+        34 | 35 | 37 => {
+            let all = true
+            let any = false
+            let odd = false
+            let count: u64 = 0
+            for i in 0..n {
+                let v = calc.eval(mut b, args[i])
+                let z = calc.size(b, v)
+                for r in 0..z.0 { for c in 0..z.1 {
+                    let x = calc.pick(mut b, v, r, c)
+                    if x is .Empty { continue }
+                    if x is .Str(_) { if !calc.is_one(v) { continue } }
+                    match truthy(x) { .Ok(t) => { count += 1; if t { any = true; odd = !odd } else { all = false } }, .Err(e) => { return calc.err(e) } }
+                } }
+            }
+            if count == 0 { return calc.err(cell.VALUE) }
+            return calc.truth(match f { 34 => all, 35 => any, _ => odd })
+        }
+        38 => {
+            let x = one(mut b, args, 0)
+            let i: u64 = 1
+            while i + 1 < n { if calc.compare(one(mut b, args, i), x) == 0 { return calc.eval(mut b, args[i + 1]) }; i += 2 }
+            return if i < n { calc.eval(mut b, args[i]) } else { calc.err(cell.NA) }
+        }
+        39 => {
+            let k = arg(mut b, args, 0)
+            return if k >= 1.0 && k < n.to_f64() { calc.eval(mut b, args[k.floor().to_u64()]) } else { calc.err(cell.VALUE) }
+        }
+        40 => { return calc.truth(true) }
+        41 => { return calc.truth(false) }
+        48 | 49 => {
+            if n < 3 { return calc.err(cell.VALUE) }
+            let want = one(mut b, args, 0)
+            if want is .Err(e) { return calc.err(e) }
+            let table = calc.eval(mut b, args[1])
+            let k = arg(mut b, args, 2)
+            let z = calc.size(b, table)
+            let near = n < 4 || arg(mut b, args, 3) != 0.0
+            if k < 1.0 { return calc.err(cell.VALUE) }
+            let i = k.floor().to_u64() - 1
+            if i >= (if f == 48 { z.1 } else { z.0 }) { return calc.err(cell.REF) }
+            let line = strip(mut b, table, 0, f == 48)
+            let at = find(mut b, want, line, if near { 1 } else { 0 }, true) ?? { return calc.err(cell.NA) }
+            return if f == 48 { cell_in(table, at, i) } else { cell_in(table, i, at) }
+        }
+        50 => {
+            if n < 3 { return calc.err(cell.VALUE) }
+            let want = one(mut b, args, 0)
+            let line = calc.eval(mut b, args[1])
+            let back = calc.eval(mut b, args[2])
+            let z = calc.size(b, line)
+            let wild = n > 4 && arg(mut b, args, 4) == 2.0
+            if find(mut b, want, line, 0, wild) is .Some(i) { return if z.1 <= 1 { cell_in(back, i, 0) } else { cell_in(back, 0, i) } }
+            return if n > 3 && !calc.missing(b, args[3]) { calc.eval(mut b, args[3]) } else { calc.err(cell.NA) }
+        }
+        51 => {
+            if n < 2 { return calc.err(cell.VALUE) }
+            let want = one(mut b, args, 0)
+            let table = calc.eval(mut b, args[1])
+            let z = calc.size(b, table)
+            let tall = z.0 >= z.1
+            let line = strip(mut b, table, 0, tall)
+            let at = find(mut b, want, line, 1, false) ?? { return calc.err(cell.NA) }
+            let back = if n > 2 { calc.eval(mut b, args[2]) } else { strip(mut b, table, (if tall { z.1 } else { z.0 }) - 1, tall) }
+            let y = calc.size(b, back)
+            return if y.0 >= y.1 { cell_in(back, at, 0) } else { cell_in(back, 0, at) }
+        }
+        52 => {
+            if n < 2 { return calc.err(cell.VALUE) }
+            let v = calc.eval(mut b, args[0])
+            let z = calc.size(b, v)
+            let r = arg(mut b, args, 1)
+            let c = if n > 2 { arg(mut b, args, 2) } else { 0.0 }
+            if r < 0.0 || c < 0.0 { return calc.err(cell.VALUE) }
+            if n == 2 && z.0 == 1 && z.1 > 1 { c = r; r = 1.0 }
+            let i = r.floor().to_u64()
+            let j = c.floor().to_u64()
+            if i == 0 || j == 0 { if v is .Cells(s, a) {
+                if (i > 0 && a.r0 + i - 1 > a.r1) || (j > 0 && a.c0 + j - 1 > a.c1) { return calc.err(cell.REF) }
+                return .Cells(s, book.Area {
+                    r0: if i == 0 { a.r0 } else { a.r0 + i - 1 }, r1: if i == 0 { a.r1 } else { a.r0 + i - 1 }
+                    c0: if j == 0 { a.c0 } else { a.c0 + j - 1 }, c1: if j == 0 { a.c1 } else { a.c0 + j - 1 }
+                })
+            } }
+            return cell_in(v, std.num.max(i, 1) - 1, std.num.max(j, 1) - 1)
+        }
+        53 => {
+            if n < 2 { return calc.err(cell.VALUE) }
+            let want = one(mut b, args, 0)
+            let line = calc.eval(mut b, args[1])
+            let mode = if n > 2 { arg(mut b, args, 2) } else { 1.0 }
+            let at = find(mut b, want, line, if mode > 0.0 { 1 } else if mode < 0.0 { -1 } else { 0 }, true) ?? { return calc.err(cell.NA) }
+            return calc.num(at.to_f64() + 1.0)
+        }
+        54 | 55 => {
+            if n == 0 { return calc.num((if f == 54 { b.here.r } else { b.here.c }).to_f64() + 1.0) }
+            if calc.eval(mut b, args[0]) is .Cells(_, a) { return calc.num((if f == 54 { a.r0 } else { a.c0 }).to_f64() + 1.0) }
+            return calc.err(cell.VALUE)
+        }
+        56 | 57 => {
+            let v = calc.eval(mut b, args[0])
+            if v is .Cells(_, a) { return calc.num((if f == 56 { a.r1 - a.r0 } else { a.c1 - a.c0 }).to_f64() + 1.0) }
+            let z = calc.size(b, v)
+            return calc.num((if f == 56 { z.0 } else { z.1 }).to_f64())
+        }
+        92 | 93 => {
+            let s = ""
+            for i in 0..n {
+                let v = calc.eval(mut b, args[i])
+                let z = calc.size(b, v)
+                for r in 0..z.0 { for c in 0..z.1 {
+                    let x = calc.pick(mut b, v, r, c)
+                    if x is .Err(e) { return calc.err(e) }
+                    s.push(calc.to_text(x))
+                } }
+            }
+            return calc.text(s)
+        }
+        94 => {
+            if n < 3 { return calc.err(cell.VALUE) }
+            let sep = calc.to_text(one(mut b, args, 0))
+            let skip = arg(mut b, args, 1) != 0.0
+            let s = ""
+            let first = true
+            for i in 2..n {
+                let v = calc.eval(mut b, args[i])
+                let z = calc.size(b, v)
+                for r in 0..z.0 { for c in 0..z.1 {
+                    let x = calc.pick(mut b, v, r, c)
+                    if x is .Err(e) { return calc.err(e) }
+                    let t = calc.to_text(x)
+                    if skip && t.len == 0 { continue }
+                    if !first { s.push(sep) }
+                    first = false
+                    s.push(t)
+                } }
+            }
+            return calc.text(s)
+        }
+        133 | 134 => {
+            let from: u64 = if f == 133 { 1 } else { 0 }
+            let a = total(mut b, args, from, true)
+            if a.bad is .Some(e) { return calc.err(e) }
+            if f == 133 {
+                let rate = arg(mut b, args, 0)
+                let sum: f64 = 0.0
+                for i in 0..a.all.len() { sum += a.all[i] / std.f64.pow(1.0 + rate, i.to_f64() + 1.0) }
+                return calc.num(sum)
+            }
+            // Bisection between -99% and 1000%.
+            let lo: f64 = -0.99
+            let hi: f64 = 10.0
+            let at_lo = npv(a.all, lo)
+            if a.all.len() < 2 || (at_lo > 0.0) == (npv(a.all, hi) > 0.0) { return calc.err(cell.NUMERR) }
+            for _ in 0..200u64 { let m = (lo + hi) / 2.0; if (npv(a.all, m) > 0.0) == (at_lo > 0.0) { lo = m } else { hi = m } }
+            return calc.num((lo + hi) / 2.0)
+        }
+        139 => {
+            if n != 2 { return calc.err(cell.VALUE) }
+            let x = calc.eval(mut b, args[0])
+            let y = calc.eval(mut b, args[1])
+            let z = calc.size(b, x)
+            let k: f64 = 0.0
+            let sx: f64 = 0.0
+            let sy: f64 = 0.0
+            let xx: f64 = 0.0
+            let yy: f64 = 0.0
+            let xy: f64 = 0.0
+            for r in 0..z.0 { for c in 0..z.1 {
+                if calc.pick(mut b, x, r, c) is .Num(p) { if calc.pick(mut b, y, r, c) is .Num(q) {
+                    k += 1.0; sx += p; sy += q; xx += p * p; yy += q * q; xy += p * q
+                } }
+            } }
+            let d = (k * xx - sx * sx) * (k * yy - sy * sy)
+            return if d <= 0.0 { calc.err(cell.DIV0) } else { calc.num((k * xy - sx * sy) / d.sqrt()) }
+        }
+        140 => {
+            let seen: Map<u64, u32> = Map.new()
+            let v = calc.eval(mut b, args[0])
+            let z = calc.size(b, v)
+            for r in 0..z.0 { for c in 0..z.1 { let x = calc.pick(mut b, v, r, c); if !(x is .Empty) { seen.insert(hash_of(x), 1) } } }
+            return calc.num(seen.len().to_f64())
+        }
+        _ => {}
+    }
+    // The rest take single values.
+    let v: Vec<cell.Val> = []
+    for i in 0..n { v.push(one(mut b, args, i)) }
+    if b.wants != 0xffffffff { return .One(.Empty) }
+    simple(mut b, f, v)
+}
+
+fn npv(all: Vec<f64>, rate: f64) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..all.len() { sum += all[i] / std.f64.pow(1.0 + rate, i.to_f64()) }
+    sum
+}
+
+/// One row or column out of a table.
+fn strip(mut b: book.Book, v: calc.V, i: u64, tall: bool) -> calc.V needs { os.C } {
+    if v is .Cells(s, a) { return .Cells(s, if tall { book.Area { r0: a.r0, r1: a.r1, c0: a.c0 + i, c1: a.c0 + i } } else { book.Area { r0: a.r0 + i, r1: a.r0 + i, c0: a.c0, c1: a.c1 } }) }
+    let z = calc.size(b, v)
+    let out: Vec<cell.Val> = []
+    for k in 0..(if tall { z.0 } else { z.1 }) { out.push(if tall { calc.pick(mut b, v, k, i) } else { calc.pick(mut b, v, i, k) }) }
+    .Grid(if tall { 1 } else { z.1 }, out)
+}
+
+/// SUBTOTAL skips rows a filter hides, and other subtotals.
+fn visible(mut b: book.Book, args: Vec<u32>) -> Acc needs { os.C } {
+    let a = Acc { keep: true }
+    for i in 1..args.len() {
+        let v = calc.eval(mut b, args[i])
+        if v is .Cells(s, w) {
+            let u = b.sheets[s].used(w)
+            let k = b.sheets[s].line_of(u.r0)
+            while k < b.sheets[s].lines() {
+                let r = b.sheets[s].line(k)
+                if r > u.r1 { break }
+                for c in u.c0..u.c1 + 1 {
+                    let raw = b.sheets[s].at(r, c)
+                    if cell.kind(raw) == cell.CALC && b.formula_text(cell.payload(raw)).starts_with("SUBTOTAL(") { continue }
+                    a.take(b.value(s, r, c), false)
+                }
+                k += 1
+            }
+        }
+    }
+    a
+}
+
+fn one(mut b: book.Book, args: Vec<u32>, i: u64) -> cell.Val needs { os.C } {
+    if i >= args.len() { return .Err(cell.VALUE) }
+    let v = calc.eval(mut b, args[i])
+    calc.single(mut b, v)
+}
+
+fn arg(mut b: book.Book, args: Vec<u32>, i: u64) -> f64 needs { os.C } { match calc.to_num(one(mut b, args, i)) { .Ok(x) => x, .Err(_) => -1.0 } }
+
+fn truthy(v: cell.Val) -> Result<bool, u8> {
+    match v {
+        .Bool(t) => .Ok(t)
+        .Num(x) => .Ok(x != 0.0)
+        .Empty => .Ok(false)
+        .Err(e) => .Err(e)
+        .Str(s) => if s.eq_ignore_ascii_case("true") { .Ok(true) } else if s.eq_ignore_ascii_case("false") { .Ok(false) } else { .Err(cell.VALUE) }
+    }
+}
+
+fn simple(mut b: book.Book, f: u8, v: Vec<cell.Val>) -> calc.V {
+    let n = v.len()
+    // Functions that look at the value itself.
+    if f >= 42 && f <= 47 {
+        if n == 0 { return calc.err(cell.VALUE) }
+        let x: view cell.Val = v[0]
+        return calc.truth(match f {
+            42 => x is .Empty
+            43 => x is .Num(_)
+            44 => x is .Str(_)
+            45 => x is .Err(_)
+            46 => x is .Err(6)
+            _ => x is .Bool(_)
+        })
+    }
+    if f == 128 { return calc.err(cell.NA) }
+    for x in v { if x is .Err(e) { return calc.err(e) } }
+    // Text functions.
+    if (f >= 95 && f <= 112) || f == 126 || f == 136 {
+        if n == 0 { return calc.err(cell.VALUE) }
+        let s = calc.to_text(v[0])
+        let k: Vec<f64> = [0.0]
+        for i in 1..n { k.push(match calc.to_num(v[i]) { .Ok(x) => x, .Err(_) => -1.0 }) }
+        return match f {
+            95 => { let c = if n > 1 { k[1] } else { 1.0 }; if c < 0.0 { calc.err(cell.VALUE) } else { calc.text(part(s, 0, c.to_u64())) } }
+            96 => {
+                let c = if n > 1 { k[1] } else { 1.0 }
+                if c < 0.0 { return calc.err(cell.VALUE) }
+                let all = chars(s).len() - 1
+                let m = std.num.min(c.to_u64(), all)
+                calc.text(part(s, all - m, m))
+            }
+            97 => if n < 3 || k[1] < 1.0 || k[2] < 0.0 { calc.err(cell.VALUE) } else { calc.text(part(s, k[1].to_u64() - 1, k[2].to_u64())) }
+            98 => calc.num((chars(s).len() - 1).to_f64())
+            99 => calc.text(std.text.upper(s))
+            100 => calc.text(std.text.lower(s))
+            101 => {
+                let at = chars(s)
+                let out = ""
+                let start = true
+                for i in 0..at.len() - 1 {
+                    let c = s[at[i]..at[i + 1]]
+                    let up = std.text.upper(c)
+                    let low = std.text.lower(c)
+                    out.push(if start { up } else { low })
+                    start = up == low
+                }
+                calc.text(out)
+            }
+            102 => {
+                let out = ""
+                for w in std.text.split(s, " ") { if w.len > 0 { if out.len > 0 { out.push(" ") }; out.push(w) } }
+                calc.text(out)
+            }
+            103 => {
+                if n < 3 { return calc.err(cell.VALUE) }
+                let old = calc.to_text(v[1])
+                let new = calc.to_text(v[2])
+                if old.len == 0 { return calc.text(s) }
+                if n < 4 { return calc.text(std.text.replace(s, old, new)) }
+                let at: u64 = 0
+                let left = k[3]
+                while entry.place(s[at..s.len], old) is .Some(i) {
+                    left -= 1.0
+                    if left < 1.0 { return calc.text("${s[0..at + i]}$new${s[at + i + old.len..s.len]}") }
+                    at += i + old.len
+                }
+                calc.text(s)
+            }
+            104 => {
+                if n < 4 || k[1] < 1.0 || k[2] < 0.0 { return calc.err(cell.VALUE) }
+                let i = k[1].to_u64() - 1
+                calc.text("${part(s, 0, i)}${calc.to_text(v[3])}${part(s, i + k[2].to_u64(), 1u64 << 40)}")
+            }
+            105 | 106 => {
+                if n < 2 { return calc.err(cell.VALUE) }
+                let t = calc.to_text(v[1])
+                let from = if n > 2 { k[2] } else { 1.0 }
+                let at = chars(t)
+                if from < 1.0 || from > at.len().to_f64() { return calc.err(cell.VALUE) }
+                let i = at[from.to_u64() - 1]
+                if f == 105 { return if entry.place(t[i..t.len], s) is .Some(j) { calc.num(char_at(t, i + j).to_f64() + 1.0) } else { calc.err(cell.VALUE) } }
+                let p = "${std.text.lower(s)}*"
+                let l = std.text.lower(t)
+                let lb: [u8] = l
+                for c in from.to_u64() - 1..at.len() { if at[c] <= lb.len && like(p, lb[at[c]..lb.len]) { return calc.num(c.to_f64() + 1.0) } }
+                calc.err(cell.VALUE)
+            }
+            107 => {
+                if n < 2 || k[1] < 0.0 || k[1] * s.len.to_f64() > 32767.0 { return calc.err(cell.VALUE) }
+                let out = ""
+                for _ in 0..k[1].to_u64() { out.push(s) }
+                calc.text(out)
+            }
+            108 => {
+                if n < 2 { return calc.err(cell.VALUE) }
+                let code = calc.to_text(v[1])
+                match calc.to_num(v[0]) { .Ok(x) => calc.text(numfmt.format(x, code).text.clone()), .Err(_) => calc.text(numfmt.text(s, code)) }
+            }
+            109 => if calc.to_num(v[0]) is .Ok(x) { calc.num(x) } else { calc.err(cell.VALUE) }
+            110 => if n < 2 { calc.err(cell.VALUE) } else { calc.truth(s == calc.to_text(v[1])) }
+            111 => {
+                let c = calc.parse_number(s) ?? 0.0
+                if c < 1.0 || c >= 256.0 { return calc.err(cell.VALUE) }
+                calc.text(std.text.from_windows_1252([c.to_u8()]))
+            }
+            112 => if s.len == 0 { calc.err(cell.VALUE) } else { calc.num(s.byte(0).to_f64()) }
+            126 => if calc.parse_number(s) is .Some(x) { calc.num(x.floor()) } else { calc.err(cell.VALUE) }
+            _ => if v[0] is .Str(_) { calc.text(s) } else { calc.text("") }
+        }
+    }
+    let a: Vec<f64> = []
+    for x in v { match calc.to_num(x) { .Ok(y) => a.push(y), .Err(e) => { return calc.err(e) } } }
+    let least: u64 = match f { 71 | 76 | 113 | 114 => 0, 59 | 60 | 61 | 63 | 69 | 73 | 74 | 58 | 62 => 1, 64 | 65 | 75 | 77 | 84 | 124 | 125 | 127 | 138 => 2, 115 | 116 | 129 | 130 | 131 | 132 | 135 => 3, _ => 1 }
+    if n < least { return calc.err(cell.VALUE) }
+    let x = if n > 0 { a[0] } else { 0.0 }
+    let y = if n > 1 { a[1] } else { 0.0 }
+    let z = if n > 2 { a[2] } else { 0.0 }
+    match f {
+        36 => calc.truth(x == 0.0)
+        58 => calc.num(x.abs())
+        59 => calc.num(round_to(x, y.trunc().to_i64(), 0))
+        60 => calc.num(round_to(x, y.trunc().to_i64(), 1))
+        61 | 63 => calc.num(round_to(x, y.trunc().to_i64(), 2))
+        62 => calc.num(x.floor())
+        64 => if y == 0.0 { calc.err(cell.DIV0) } else { calc.num(x - y * (x / y).floor()) }
+        65 => calc.num(std.f64.pow(x, y))
+        66 => calc.num(if x < 0.0 { 0.0 / 0.0 } else { x.sqrt() })
+        67 => calc.num(x.exp())
+        68 => calc.num(if x <= 0.0 { 0.0 / 0.0 } else { x.ln() })
+        69 => calc.num(if x <= 0.0 { 0.0 / 0.0 } else if n < 2 || y == 10.0 { x.log10() } else { x.ln() / y.ln() })
+        70 => calc.num(if x <= 0.0 { 0.0 / 0.0 } else { x.log10() })
+        71 => calc.num(3.141592653589793)
+        72 => calc.num(if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 })
+        73 | 74 => {
+            let s = if n > 1 { y.abs() } else { 1.0 }
+            if s == 0.0 { return calc.num(0.0) }
+            let q = x / s
+            // 0.3 / 0.1 is a hair under 3.
+            let r = q.round()
+            if (q - r).abs() < 1e-12 * std.f64.max(q.abs(), 1.0) { return calc.num(r * s) }
+            calc.num((if f == 73 { q.ceil() } else { q.floor() }) * s)
+        }
+        75 => if y == 0.0 { calc.num(0.0) } else { calc.num((x / y + 0.5).floor() * y) }
+        76 => calc.num(random(mut b))
+        77 => calc.num((x.ceil() + random(mut b) * (y.floor() - x.ceil() + 1.0)).floor())
+        78 => calc.num(x.sin())
+        79 => calc.num(x.cos())
+        80 => calc.num(x.tan())
+        81 => calc.num(x.asin())
+        82 => calc.num(x.acos())
+        83 => calc.num(x.atan())
+        84 => calc.num(std.f64.atan2(y, x))
+        85 => calc.num(x * 57.29577951308232)
+        86 => calc.num(x / 57.29577951308232)
+        87 => { if x < 0.0 || x > 170.0 { return calc.err(cell.NUMERR) }; let p = 1.0; for i in 2..=x.to_u64() { p = p * i.to_f64() }; calc.num(p) }
+        88 | 89 => {
+            let g = x.abs().floor()
+            let l = g
+            for i in 1..n { let w = a[i].abs().floor(); let d = gcd(l, w); g = gcd(g, w); l = if d == 0.0 { 0.0 } else { l / d * w } }
+            calc.num(if f == 88 { g } else { l })
+        }
+        90 => { let w = (x.abs() / 2.0).ceil() * 2.0; calc.num(if x < 0.0 { -w } else { w }) }
+        91 => { let w = ((x.abs() - 1.0) / 2.0).ceil() * 2.0 + 1.0; calc.num(if x < 0.0 { -w } else { std.f64.max(w, 1.0) }) }
+        113 => calc.num(b.now.floor())
+        114 => calc.num(b.now)
+        115 => {
+            let year = x.floor().to_i64()
+            if year < 1900 { year += 1900 }
+            let d = dates.serial(year, y.floor().to_i64(), z.floor().to_i64())
+            if d < 0.0 { calc.err(cell.NUMERR) } else { calc.num(d) }
+        }
+        116 => { let t = (x * 3600.0 + y * 60.0 + z) / 86400.0; calc.num(t - t.floor()) }
+        117 | 118 | 119 | 120 | 121 | 122 | 123 | 141 => {
+            if x < 0.0 { return calc.err(cell.NUMERR) }
+            let t = dates.split(x)
+            calc.num((match f {
+                117 => t.y, 118 => t.m, 119 => t.d, 120 => t.hh, 121 => t.mm, 122 => t.ss
+                123 => if n < 2 || y == 1.0 { t.wday + 1 } else if y == 2.0 { (t.wday + 6) % 7 + 1 } else { (t.wday + 6) % 7 }
+                _ => { let jan = dates.serial(t.y, 1, 1); let first = dates.split(jan).wday; (x.floor() - jan).to_i64() / 7 + (if ((x.floor() - jan).to_i64() % 7) + first >= 7 { 2 } else { 1 }) }
+            }).to_f64())
+        }
+        124 | 125 => {
+            let t = dates.split(x)
+            let m = t.m + y.trunc().to_i64()
+            let top = dates.days_in(t.y, m)
+            calc.num(dates.serial(t.y, m, if f == 125 { top } else { std.num.min(t.d, top) }))
+        }
+        127 => calc.num(x.floor() - y.floor())
+        129 | 130 | 131 => {
+            // PMT(rate, n, pv, fv, type), FV(rate, n, pmt, pv, type), PV(rate, n, pmt, fv, type)
+            let other = if n > 3 { a[3] } else { 0.0 }
+            let due = if n > 4 && a[4] != 0.0 { 1.0 + x } else { 1.0 }
+            let g = std.f64.pow(1.0 + x, y)
+            let s = if x == 0.0 { y } else { (g - 1.0) / x * due }
+            calc.num(match f { 129 => -(z * g + other) / s, 130 => -(other * g + z * s), _ => -(other + z * s) / g })
+        }
+        132 => {
+            let fv = if n > 3 { a[3] } else { 0.0 }
+            if x == 0.0 { return calc.num(-(z + fv) / y) }
+            calc.num(((y - fv * x) / (y + z * x)).ln() / (1.0 + x).ln())
+        }
+        135 => {
+            // RATE(n, pmt, pv, fv): bisection.
+            let fv = if n > 3 { a[3] } else { 0.0 }
+            let lo: f64 = -0.99
+            let hi: f64 = 10.0
+            let left = owed(lo, x, y, z, fv) > 0.0
+            if left == (owed(hi, x, y, z, fv) > 0.0) { return calc.err(cell.NUMERR) }
+            for _ in 0..200u64 { let m = (lo + hi) / 2.0; if (owed(m, x, y, z, fv) > 0.0) == left { lo = m } else { hi = m } }
+            calc.num((lo + hi) / 2.0)
+        }
+        137 => calc.num(x)
+        138 => {
+            let lo = std.f64.min(x, y).floor().to_i64()
+            let hi = std.f64.max(x, y).floor().to_i64()
+            if hi - lo > 1000000 { return calc.err(cell.NUMERR) }
+            let k: i64 = 0
+            for d in lo..hi + 1 { let w = (d + 6) % 7; if w != 0 && w != 6 { k += 1 } }
+            calc.num((if y < x { -k } else { k }).to_f64())
+        }
+        _ => calc.err(cell.NAME)
+    }
+}
+
+fn owed(r: f64, n: f64, pmt: f64, pv: f64, fv: f64) -> f64 {
+    let g = std.f64.pow(1.0 + r, n)
+    pv * g + pmt * (if r.abs() < 1e-12 { n } else { (g - 1.0) / r }) + fv
+}
+
+fn random(mut b: book.Book) -> f64 {
+    b.seed = b.seed ^ (b.seed << 13)
+    b.seed = b.seed ^ (b.seed >> 7)
+    b.seed = b.seed ^ (b.seed << 17)
+    (b.seed >> 11).to_f64() / 9007199254740992.0
+}
+
+test "wildcards" {
+    assert like(b"a*c", b"abbc") && like(b"?b*", b"ab") && !like(b"a?", b"a") && like(b"~*x", b"*x") && !like(b"abc", b"abcd") && like(b"*", b"")
+}
+
+fn say(mut b: book.Book, text: str) -> str needs { os.C } {
+    b.begin(0, book.Area { r0: 50, c0: 5, r1: 50, c1: 5 })
+    if !b.enter(0, 50, 5, text) { b.finish(); return "?" }
+    b.finish()
+    b.show(0, 50, 5).text
+}
+
+test "formulas" {
+    provide { std.Unsafe, os.C } {
+        let b = book.fresh()
+        b.begin(0, book.Area { r0: 0, c0: 0, r1: 4, c1: 2 })
+        let rows: [(str, str, str); 5] = [("north", "10", "1"), ("South", "20", "2"), ("north", "30", "3"), ("east", "40", "4"), ("", "50", "x")]
+        for i in 0..5u64 { b.enter(0, i, 0, rows[i].0); b.enter(0, i, 1, rows[i].1); b.enter(0, i, 2, rows[i].2) }
+        b.finish()
+        let cases: [(str, str); 58] = [
+            ("=1+2*3^2", "19"), ("=-2^2", "4"), ("=(1+2)*3%", "0.09"), ("=\"a\"&1+1", "a2"), ("=1/0", "#DIV/0!"), ("=0.1+0.2=0.3", "TRUE"), ("=SUM(B1:B5)", "150"), ("=SUM(B:B)", "150")
+            ("=AVERAGE(B1:B4)", "25"), ("=COUNT(C1:C5)", "4"), ("=COUNTA(A1:A5)", "4"), ("=COUNTBLANK(A1:A5)", "1"), ("=MAX(B1:B5)-MIN(B1:B5)", "40"), ("=MEDIAN(B1:B4)", "25"), ("=STDEV(B1:B5)", "15.8113883"), ("=LARGE(B1:B5,2)", "40")
+            ("=SUMIF(A1:A5,\"NORTH\",B1:B5)", "40"), ("=SUMIF(B1:B5,\">20\")", "120"), ("=SUMIFS(B1:B5,A1:A5,\"north\",C1:C5,\">1\")", "30"), ("=COUNTIF(A1:A5,\"*th\")", "3"), ("=COUNTIF(A1:A5,\"<>north\")", "3"), ("=AVERAGEIF(A1:A5,\"north\",B1:B5)", "20")
+            ("=VLOOKUP(\"south\",A1:C5,2,FALSE)", "20"), ("=VLOOKUP(\"zz\",A1:C5,2,0)", "#N/A"), ("=INDEX(B1:B5,MATCH(\"east\",A1:A5,0))", "40"), ("=MATCH(35,B1:B5)", "3"), ("=XLOOKUP(\"q\",A1:A5,B1:B5,\"none\")", "none"), ("=IFERROR(1/0,\"bad\")", "bad")
+            ("=IF(B1>5,\"yes\",\"no\")", "yes"), ("=AND(TRUE,B1=10)", "TRUE"), ("=SUMPRODUCT((A1:A5=\"north\")*B1:B5)", "40"), ("=SUMPRODUCT(B1:B4,C1:C4)", "300"), ("=ROUND(2.675,2)", "2.68"), ("=ROUND(-1234.5,-2)", "-1200"), ("=MOD(-3,2)", "1"), ("=INT(-1.5)", "-2")
+            ("=LEFT(\"héllo\",2)", "hé"), ("=MID(\"abcdef\",2,3)", "bcd"), ("=RIGHT(\"abc\",2)", "bc"), ("=LEN(\"héllo\")", "5"), ("=PROPER(\"john o'neil\")", "John O'Neil"), ("=SUBSTITUTE(\"a-b-c\",\"-\",\"+\",2)", "a-b+c"), ("=SEARCH(\"L?o\",\"hello\")", "3"), ("=TEXT(0.256,\"0.0%\")", "25.6%")
+            ("=TEXTJOIN(\",\",TRUE,A1:A5)", "north,South,north,east"), ("=YEAR(DATE(2024,2,29))", "2024"), ("=DAY(EOMONTH(DATE(2024,1,15),1))", "29"), ("=WEEKDAY(DATE(2024,2,29))", "5"), ("=ROUND(PMT(0.05/12,360,200000),2)", "-1073.64"), ("=ROW()", "51"), ("=NOPE(1)", "#NAME?"), ("=SUM(", "?")
+            ("=1=1", "TRUE"), ("=\"a\"=\"A\"", "TRUE"), ("=F51", "#CIRC!"), ("=RANK(20,B1:B5)", "4"), ("=NETWORKDAYS(DATE(2024,2,26),DATE(2024,3,3))", "5"), ("=CEILING(0.3,0.1)", "0.3")
+        ]
+        let bad: Vec<str> = []
+        for c in cases { let got = say(mut b, c.0); if got != c.1 { bad.push("${c.0} -> $got want ${c.1}") } }
+        if bad.len() > 0 { let shown = dbg(std.text.join(bad, " | ")) }
+        assert bad.len() == 0
+    }
+}
+
+test "references follow rows, undo puts them back, long chains work" {
+    provide { std.Unsafe, os.C } {
+        let b = book.fresh()
+        let at = book.Area { r0: 0, c0: 0, r1: 0, c1: 0 }
+        b.begin(0, at)
+        b.enter(0, 0, 0, "1")
+        for r in 1..5000u64 { b.enter(0, r, 0, "=A$r+1") }
+        b.enter(0, 0, 1, "=SUM(A2:A4)*$$A$$3")
+        b.finish()
+        assert b.show(0, 4999, 0).text == "5000"
+        assert b.show(0, 0, 1).text == "27"
+        b.begin(0, at)
+        b.shift(0, 1, 2, true, true)
+        b.finish()
+        assert b.source(0, 0, 1) == "=SUM(A4:A6)*$$A$$5"
+        assert b.show(0, 5001, 0).text == "5000"
+        b.begin(0, at)
+        b.shift(0, 4, 1, true, false)
+        b.finish()
+        assert b.source(0, 0, 1) == "=SUM(A4:A5)*#REF!"
+        b.undo_step()
+        b.undo_step()
+        assert b.source(0, 0, 1) == "=SUM(A2:A4)*$$A$$3" && b.show(0, 0, 1).text == "27"
+        b.redo_step()
+        assert b.source(0, 0, 1) == "=SUM(A4:A6)*$$A$$5"
+        b.undo_step()
+        b.begin(0, at)
+        b.enter(0, 0, 0, "11")
+        b.finish()
+        assert b.show(0, 4999, 0).text == "5010"
+    }
+}
+
+test "sorting" {
+    provide { std.Unsafe, os.C } {
+        let b = book.fresh()
+        let typed: [str; 5] = ["b", "3", "", "A", "1"]
+        let at = book.Area { r0: 0, c0: 0, r1: 4, c1: 1 }
+        b.begin(0, at)
+        for r in 0..5u64 { b.enter(0, r, 0, typed[r]); b.enter(0, r, 1, "=A${r + 1}&\"!\"") }
+        b.finish()
+        b.begin(0, at)
+        b.sort(0, at, 0, false)
+        b.finish()
+        let got: Vec<str> = []
+        for r in 0..5u64 { got.push(b.show(0, r, 1).text.clone()) }
+        assert got == ["1!", "3!", "A!", "b!", "!"]
+        b.undo_step()
+        assert b.show(0, 0, 1).text == "b!"
+    }
+}

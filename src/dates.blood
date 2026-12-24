@@ -1,0 +1,61 @@
+/// Excel serial dates, 1900 system, with its fictional 29 February 1900.
+namespace dates
+
+@derive(Copy)
+pub struct Stamp { y: i64, m: i64, d: i64, hh: i64, mm: i64, ss: i64, wday: i64, frac: f64 }
+
+pub fn floor_div(a: i64, b: i64) -> i64 { if a >= 0 { a / b } else { -((b - 1 - a) / b) } }
+
+/// Days since 1970-01-01 (Howard Hinnant's civil algorithm).
+fn civil(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+/// Serial number of a date; months and days outside their range roll over.
+pub fn serial(y: i64, m: i64, d: i64) -> f64 {
+    let months = y * 12 + m - 1
+    let yy = floor_div(months, 12)
+    let n = civil(yy, months - yy * 12 + 1, 1) + d - 1 + 25569
+    (if n < 61 { n - 1 } else { n }).to_f64()
+}
+
+pub fn split(v: f64) -> Stamp {
+    // Rounded to a tenth of a millisecond so 0.1 + 0.2 style noise never shows 59.999 seconds.
+    let ticks = (v * 864000000.0).round()
+    let day = (ticks / 864000000.0).floor()
+    let rest = (ticks - day * 864000000.0) / 10000.0
+    let secs = rest.floor().to_i64()
+    let n = day.to_i64()
+    let wday = (n + 6) % 7
+    let t = Stamp { y: 1900, m: 1, d: 0, hh: secs / 3600, mm: secs / 60 % 60, ss: secs % 60, wday, frac: rest - rest.floor() }
+    if n == 0 { return t }
+    if n == 60 { return Stamp { m: 2, d: 29, ..t } }
+    let z = (if n < 60 { n + 1 } else { n }) - 25569 + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+    Stamp { y, m, d: doy - (153 * mp + 2) / 5 + 1, ..t }
+}
+
+pub fn days_in(y: i64, m: i64) -> i64 { (serial(y, m + 1, 1) - serial(y, m, 1)).to_i64() }
+
+test "serials match Excel" {
+    assert serial(1900, 1, 1) == 1.0
+    assert serial(1900, 3, 1) == 61.0
+    assert serial(2024, 2, 29) == 45351.0
+    assert serial(2023, 14, 1) == serial(2024, 2, 1)
+    for n in [1i64, 59, 61, 366, 25569, 45351, 73050] {
+        let s = split(n.to_f64())
+        assert serial(s.y, s.m, s.d) == n.to_f64()
+    }
+    let s = split(45351.75)
+    assert s.hh == 18 && s.mm == 0 && s.d == 29 && s.wday == 4
+}

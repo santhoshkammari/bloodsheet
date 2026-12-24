@@ -1,0 +1,119 @@
+/// Reads what a person types into a cell.
+namespace entry
+
+pub struct Got { val: cell.Val, fmt: str = "" }
+
+pub fn place(s: str, what: str) -> Option<u64> { .Some(s.find(what) ?? { return .None }) }
+
+fn month(s: str) -> i64 {
+    if s.len < 3 { return 0 }
+    for i in 0..12u64 { if s.len <= numfmt.MONTHS[i].len && numfmt.MONTHS[i][0..s.len].eq_ignore_ascii_case(s) { return i.to_i64() + 1 } }
+    0
+}
+
+/// Number with thousands separators, or .None.
+fn amount(s: str) -> Option<(f64, bool)> {
+    let commas = s.contains(",")
+    if commas {
+        // Groups of three after the first; only the last may carry decimals.
+        let parts = std.text.split(s, ",")
+        for i in 1..parts.len() { if (parts[i].find(".") ?? parts[i].len) != 3 || (i + 1 < parts.len() && parts[i].len != 3) { return .None } }
+        if parts[0].len == 0 || parts[0].len > 4 { return .None }
+    }
+    let t: str = if commas { std.text.replace(s, ",", "") } else { s.clone() }
+    let b: [u8] = t
+    if b.len == 0 { return .None }
+    let digits = false
+    for c in b {
+        if c >= 48 && c <= 57 { digits = true }
+        else if !(c == 46 || c == 43 || c == 45 || ((c == 101 || c == 69) && digits)) { return .None }
+    }
+    if !digits { return .None }
+    let x = std.num.parse_f64(if b[0] == 43 { t[1..t.len].clone() } else { t.clone() }) catch { _ => { return .None } }
+    .Some((x, commas))
+}
+
+fn whole(s: str) -> i64 {
+    if s.len == 0 || s.len > 4 { return -1 }
+    std.num.parse_i64(s) catch { _ => -1 }
+}
+
+fn clock(s0: str) -> Option<(f64, str)> {
+    let s = std.text.upper(std.text.trim(s0))
+    let half: i64 = if s.ends_with("AM") { 0 } else if s.ends_with("PM") { 1 } else { -1 }
+    let t: str = if half >= 0 { std.text.trim(s[0..s.len - 2]) } else { s }
+    let p = std.text.split(t, ":")
+    if p.len() > 3 || (p.len() < 2 && half < 0) { return .None }
+    let h = whole(p[0])
+    let m = if p.len() > 1 { whole(p[1]) } else { 0 }
+    let sec: f64 = if p.len() > 2 { std.num.parse_f64(p[2]) catch { _ => -1.0 } } else { 0.0 }
+    if h < 0 || m < 0 || m > 59 || sec < 0.0 || sec >= 60.0 { return .None }
+    if half >= 0 { if h < 1 || h > 12 { return .None }; h = h % 12 + half * 12 }
+    let v = (h.to_f64() * 3600.0 + m.to_f64() * 60.0 + sec) / 86400.0
+    let f = if h > 23 { "[h]:mm:ss" } else if half >= 0 { if p.len() > 2 { "h:mm:ss AM/PM" } else { "h:mm AM/PM" } } else if p.len() > 2 { "h:mm:ss" } else { "h:mm" }
+    .Some((v, f))
+}
+
+fn day(s: str, now: f64) -> Option<(f64, str)> {
+    let sep = if s.contains("/") { "/" } else if s.contains("-") { "-" } else if s.contains(" ") { " " } else { return .None }
+    let raw = std.text.split(s, sep)
+    let p: Vec<str> = []
+    for x in raw { let t = std.text.trim(x); if t.len > 0 { p.push((if t.ends_with(",") { t[0..t.len - 1].clone() } else { t.clone() })) } }
+    if p.len() < 2 || p.len() > 3 { return .None }
+    let this = dates.split(now).y
+    let y = this
+    let m: i64 = 0
+    let d: i64 = 1
+    let f = "m/d/yyyy"
+    if month(p[0]) > 0 { m = month(p[0]); d = whole(p[1]); if d > 31 && p.len() == 2 { y = d; d = 1; f = "mmm-yy" } else { f = if p.len() == 3 { "d-mmm-yy" } else { "d-mmm" } } }
+    else if month(p[1]) > 0 { m = month(p[1]); d = whole(p[0]); f = if p.len() == 3 { "d-mmm-yy" } else { "d-mmm" } }
+    else if sep == " " { return .None }
+    else if p[0].len == 4 { if p.len() < 3 { return .None }; y = whole(p[0]); m = whole(p[1]); d = whole(p[2]); f = "yyyy-mm-dd" }
+    else { m = whole(p[0]); d = whole(p[1]); if p.len() == 2 { f = "d-mmm" } }
+    if p.len() == 3 && p[0].len != 4 { y = whole(p[2]); if p[2].len <= 2 && y >= 0 { y += if y < 30 { 2000 } else { 1900 } } }
+    if y < 1900 || y > 9999 || m < 1 || m > 12 || d < 1 || d > dates.days_in(y, m) { return .None }
+    .Some((dates.serial(y, m, d), f))
+}
+
+pub fn read(text: str, code: str, now: f64) -> Got {
+    if text.len == 0 { return Got { val: .Empty } }
+    if text.byte(0) == 39 { return Got { val: .Str(text[1..text.len].clone()) } }
+    let t = std.text.trim(text)
+    if t.len == 0 { return Got { val: .Str(text.clone()) } }
+    if t.eq_ignore_ascii_case("true") { return Got { val: .Bool(true) } }
+    if t.eq_ignore_ascii_case("false") { return Got { val: .Bool(false) } }
+    if t.byte(0) == 35 { for i in 0..7u64 { if t.eq_ignore_ascii_case(cell.ERRORS[i]) { return Got { val: .Err(i.to_u8()) } } } }
+    if amount(t) is .Some(x) {
+        // 5 typed into a percent cell means 5%.
+        if code.contains("%") { return Got { val: .Num(x.0 / 100.0) } }
+        return Got { val: .Num(x.0), fmt: if x.1 { if t.contains(".") { "#,##0.00" } else { "#,##0" } } else { "" } }
+    }
+    if t.ends_with("%") { if amount(std.text.trim(t[0..t.len - 1])) is .Some(x) {
+        return Got { val: .Num(x.0 / 100.0), fmt: if t.contains(".") { "0.00%" } else { "0%" } }
+    } }
+    let neg = t.starts_with("-") || t.starts_with("(") && t.ends_with(")")
+    let u: str = (if t.starts_with("-") { t[1..t.len].clone() } else if neg { t[1..t.len - 1].clone() } else { t.clone() })
+    for sign in ["$", "€", "£", "₹"] { if u.starts_with(sign) { if amount(std.text.trim(u[sign.len..u.len])) is .Some(x) {
+        return Got { val: .Num(if neg { -x.0 } else { x.0 }), fmt: if u.contains(".") { "$sign#,##0.00" } else { "$sign#,##0" } }
+    } } }
+    if neg && t.starts_with("(") { if amount(u) is .Some(x) { return Got { val: .Num(-x.0) } } }
+    if clock(t) is .Some(c) { return Got { val: .Num(c.0), fmt: c.1 } }
+    if day(t, now) is .Some(d) { return Got { val: .Num(d.0), fmt: d.1 } }
+    if place(t, " ") is .Some(i) { if day(t[0..i], now) is .Some(d) { if clock(t[i..t.len]) is .Some(c) {
+        return Got { val: .Num(d.0 + c.0), fmt: "m/d/yyyy h:mm" }
+    } } }
+    Got { val: .Str(text.clone()) }
+}
+
+test "typed values" {
+    let cases: [(str, f64, str); 11] = [
+        ("12", 12.0, ""), ("-1,234.50", -1234.5, "#,##0.00"), ("15%", 0.15, "0%"), ("$$5.20", 5.2, "$$#,##0.00"), ("(20)", -20.0, "")
+        ("2/29/2024", 45351.0, "m/d/yyyy"), ("2024-02-29", 45351.0, "yyyy-mm-dd"), ("29-Feb-24", 45351.0, "d-mmm-yy"), ("6:00 PM", 0.75, "h:mm AM/PM"), ("18:00", 0.75, "h:mm"), ("2/29/2024 18:00", 45351.75, "m/d/yyyy h:mm")
+    ]
+    for c in cases {
+        let g = read(c.0, "General", 45000.0)
+        assert g.fmt == c.2
+        assert g.val is .Num(x) && (x - c.1).abs() < 1e-9
+    }
+    for s in ["2/30/2024", "abc", "1,23", "12 monkeys", "1-2-3-4"] { assert read(s, "General", 45000.0).val is .Str(_) }
+}

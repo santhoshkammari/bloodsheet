@@ -1,0 +1,667 @@
+/// Formulas: text to nodes, nodes to text, nodes to values.
+namespace calc
+
+pub const WHOLE: u32 = 0xffffffff
+const NONE: u32 = 0xffffffff
+/// A formula whose text could not be read; it keeps the value the file gave it.
+const BAD: u32 = 0xfffffffe
+const BUSY: u32 = 0xffffffff
+const QUEUED: u32 = 0xfffffffe
+
+const K_NUM: u8 = 0
+const K_STR: u8 = 1
+const K_BOOL: u8 = 2
+const K_ERR: u8 = 3
+const K_REF: u8 = 4
+const K_RANGE: u8 = 5
+const K_BIN: u8 = 6
+const K_NEG: u8 = 7
+const K_PCT: u8 = 8
+const K_CALL: u8 = 9
+const K_MISSING: u8 = 10
+const K_NAME: u8 = 11
+const K_PAREN: u8 = 12
+const K_PLUS: u8 = 13
+
+/// 16 bytes. Refs: a row, b column, f which parts are fixed (1 row, 2 column), 4 sheet was named.
+/// Ranges: a the first of two refs lying side by side. Calls: a the first argument, f function.
+@derive(Copy)
+pub struct Node { a: u32 = 0, b: u32 = 0, next: u32 = 0xffffffff, s: u16 = 0, k: u8 = 0, f: u8 = 0 }
+
+@derive(Copy)
+pub struct Formula { text: u32, dr: i32 = 0, dc: i32 = 0, root: u32 = 0xffffffff, epoch: u32 = 0, sheet: u32 = 0, value: u64 }
+
+/// First row of every value in one looked-up column, kept while nothing changes.
+pub struct Index { sheet: u64 = 0, col: u64 = 0, r0: u64 = 0, r1: u64 = 0, epoch: u32 = 0, rows: Map<u64, u32> = Map.new() }
+
+pub const FUNCS: [str; 128] = [
+    "SUM", "AVERAGE", "COUNT", "COUNTA", "COUNTBLANK", "MIN", "MAX", "PRODUCT", "MEDIAN", "MODE", "STDEV", "STDEVP", "VAR", "VARP", "LARGE", "SMALL"
+    "RANK", "PERCENTILE", "QUARTILE", "SUMSQ", "SUMPRODUCT", "SUBTOTAL", "SUMIF", "SUMIFS", "COUNTIF", "COUNTIFS", "AVERAGEIF", "AVERAGEIFS", "MAXIFS", "MINIFS", "IF", "IFS"
+    "IFERROR", "IFNA", "AND", "OR", "NOT", "XOR", "SWITCH", "CHOOSE", "TRUE", "FALSE", "ISBLANK", "ISNUMBER", "ISTEXT", "ISERROR", "ISNA", "ISLOGICAL"
+    "VLOOKUP", "HLOOKUP", "XLOOKUP", "LOOKUP", "INDEX", "MATCH", "ROW", "COLUMN", "ROWS", "COLUMNS", "ABS", "ROUND", "ROUNDUP", "ROUNDDOWN", "INT", "TRUNC"
+    "MOD", "POWER", "SQRT", "EXP", "LN", "LOG", "LOG10", "PI", "SIGN", "CEILING", "FLOOR", "MROUND", "RAND", "RANDBETWEEN", "SIN", "COS"
+    "TAN", "ASIN", "ACOS", "ATAN", "ATAN2", "DEGREES", "RADIANS", "FACT", "GCD", "LCM", "EVEN", "ODD", "CONCATENATE", "CONCAT", "TEXTJOIN", "LEFT"
+    "RIGHT", "MID", "LEN", "UPPER", "LOWER", "PROPER", "TRIM", "SUBSTITUTE", "REPLACE", "FIND", "SEARCH", "REPT", "TEXT", "VALUE", "EXACT", "CHAR"
+    "CODE", "TODAY", "NOW", "DATE", "TIME", "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "WEEKDAY", "EDATE", "EOMONTH", "DATEVALUE", "DAYS"
+]
+const MORE: [str; 14] = ["NA", "PMT", "FV", "PV", "NPER", "NPV", "IRR", "RATE", "T", "N", "NETWORKDAYS", "CORREL", "COUNTUNIQUE", "WEEKNUM"]
+const OPS: [str; 12] = ["=", "<>", "<=", ">=", "<", ">", "&", "+", "-", "*", "/", "^"]
+const PREC: [u8; 12] = [1, 1, 1, 1, 1, 1, 2, 3, 3, 4, 4, 5]
+
+fn func_name(f: u8) -> str { let i = f.to_u64(); if i < 128 { FUNCS[i].clone() } else { MORE[i - 128].clone() } }
+
+fn func_id(name0: str) -> u8 {
+    let name: view str = if name0.starts_with("_XLFN.") { name0[6..name0.len] } else { name0 }
+    // Newer spellings of the same function.
+    let pairs: [(str, str); 12] = [("STDEV.S", "STDEV"), ("STDEV.P", "STDEVP"), ("VAR.S", "VAR"), ("VAR.P", "VARP"), ("MODE.SNGL", "MODE"), ("RANK.EQ", "RANK"), ("PERCENTILE.INC", "PERCENTILE"), ("QUARTILE.INC", "QUARTILE"), ("CEILING.MATH", "CEILING"), ("FLOOR.MATH", "FLOOR"), ("AVG", "AVERAGE"), ("STDEVA", "STDEV")]
+    let n: str = name.to_owned()
+    for p in pairs { if n == p.0 { n = p.1.clone() } }
+    for i in 0..128u64 { if FUNCS[i] == n { return i.to_u8() } }
+    for i in 0..14u64 { if MORE[i] == n { return (128 + i).to_u8() } }
+    255
+}
+
+pub fn col_name(c0: u64) -> str {
+    let c = c0 + 1
+    let out: Vec<u8> = []
+    while c > 0 { out.push((65 + (c - 1) % 26).to_u8()); c = (c - 1) / 26 }
+    out.reverse()
+    std.text.from_utf8_lossy(out)
+}
+
+// ---- reading
+
+struct Reader { src: Vec<u8>, at: u64 = 0, sheet: u64, dr: i64, dc: i64, bad: bool = false, depth: u64 = 0 }
+
+@inline fn letter(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+@inline fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
+@inline fn word(c: u8) -> bool { letter(c) || digit(c) || c == 95 || c == 46 || c >= 128 }
+
+fn Reader.peek(r: Reader) -> u8 { if r.at < r.src.len() { r.src[r.at] } else { 0 } }
+fn Reader.skip(mut r: Reader) { while r.peek() == 32 || r.peek() == 10 || r.peek() == 13 || r.peek() == 9 { r.at += 1 } }
+fn Reader.eat(mut r: Reader, c: u8) -> bool { r.skip(); if r.peek() == c { r.at += 1; true } else { false } }
+
+fn node(mut b: book.Book, n: Node) -> u32 { b.nodes.push(n); (b.nodes.len() - 1).to_u32() }
+
+@derive(Copy)
+pub struct Spot { r: u32, c: u32, fixed: u8 = 0 }
+
+pub fn order(a: f64, b: f64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+/// A1, $A$1, A (whole column) or 1 (whole row); .None leaves the reader where it was.
+fn Reader.spot(mut r: Reader) -> Option<Spot> {
+    let i = r.at
+    let n = r.src.len()
+    let fixed: u8 = 0
+    let col: u64 = 0
+    let row: u64 = 0
+    if i < n && r.src[i] == 36 { fixed = 2; i += 1 }
+    let from = i
+    while i < n && letter(r.src[i]) && i - from < 4 { col = col * 26 + (r.src[i] & 0xdf).to_u64() - 64; i += 1 }
+    let letters = i - from
+    if letters == 0 && fixed == 2 { fixed = 1 }
+    else if letters > 0 && i < n && r.src[i] == 36 { fixed |= 1; i += 1 }
+    let digits = i
+    while i < n && digit(r.src[i]) && i - digits < 9 { row = row * 10 + (r.src[i] - 48).to_u64(); i += 1 }
+    if letters > 3 || (letters == 0 && i == digits) || (i > digits && row == 0) { return .None }
+    if i < n && (word(r.src[i]) || r.src[i] == 40 || r.src[i] == 33) { return .None }
+    r.at = i
+    let c: i64 = if letters == 0 { -1 } else if fixed & 2 != 0 { col.to_i64() - 1 } else { col.to_i64() - 1 + r.dc }
+    let w: i64 = if i == digits { -1 } else if fixed & 1 != 0 { row.to_i64() - 1 } else { row.to_i64() - 1 + r.dr }
+    if (letters > 0 && (c < 0 || c > 16383)) || (i > digits && w < 0) { return .Some(Spot { r: WHOLE - 1, c: WHOLE - 1, fixed: 255 }) }
+    .Some(Spot { r: if w < 0 { WHOLE } else { w.to_u32() }, c: if c < 0 { WHOLE } else { c.to_u32() }, fixed })
+}
+
+fn Reader.reference(mut r: Reader, mut b: book.Book, sheet: u64, named: bool) -> Option<u32> {
+    let start = r.at
+    let one = r.spot() ?? { return .None }
+    let flag: u8 = if named { 4 } else { 0 }
+    let mark = r.at
+    if r.peek() == 58 {
+        r.at += 1
+        if r.spot() is .Some(two) {
+            if one.fixed == 255 || two.fixed == 255 { return .Some(node(mut b, Node { k: K_ERR, a: cell.REF.to_u32() })) }
+            // Both ends must be the same kind, and in order.
+            if (one.r == WHOLE) == (two.r == WHOLE) && (one.c == WHOLE) == (two.c == WHOLE) {
+                let r0 = if one.r == WHOLE { 0 } else { std.num.min(one.r, two.r) }
+                let r1 = if one.r == WHOLE { WHOLE } else { std.num.max(one.r, two.r) }
+                let c0 = if one.c == WHOLE { 0 } else { std.num.min(one.c, two.c) }
+                let c1 = if one.c == WHOLE { WHOLE } else { std.num.max(one.c, two.c) }
+                let first = node(mut b, Node { k: K_REF, a: r0, b: c0, s: sheet.to_u16(), f: one.fixed | flag })
+                node(mut b, Node { k: K_REF, a: r1, b: c1, s: sheet.to_u16(), f: two.fixed })
+                return .Some(node(mut b, Node { k: K_RANGE, a: first, s: sheet.to_u16() }))
+            }
+        }
+        r.at = mark
+    }
+    if one.fixed == 255 { return .Some(node(mut b, Node { k: K_ERR, a: cell.REF.to_u32() })) }
+    if one.r == WHOLE || one.c == WHOLE { r.at = start; return .None }
+    .Some(node(mut b, Node { k: K_REF, a: one.r, b: one.c, s: sheet.to_u16(), f: one.fixed | flag }))
+}
+
+fn Reader.fail(mut r: Reader) -> u32 { r.bad = true; 0 }
+
+fn Reader.atom(mut r: Reader, mut b: book.Book) -> u32 {
+    r.skip()
+    let c = r.peek()
+    if c == 40 {
+        r.at += 1
+        let x = r.expr(mut b, 1)
+        if !r.eat(41) { return r.fail() }
+        return node(mut b, Node { k: K_PAREN, a: x })
+    }
+    if c == 34 {
+        let s: Vec<u8> = []
+        r.at += 1
+        loop {
+            if r.at >= r.src.len() { return r.fail() }
+            if r.src[r.at] == 34 { if r.at + 1 < r.src.len() && r.src[r.at + 1] == 34 { r.at += 1 } else { break } }
+            s.push(r.src[r.at])
+            r.at += 1
+        }
+        r.at += 1
+        let id = b.pool.add(s)
+        return node(mut b, Node { k: K_STR, a: id.to_u32() })
+    }
+    if c == 35 {
+        for i in 0..7u64 {
+            let e: [u8] = cell.ERRORS[i]
+            if r.at + e.len <= r.src.len() && r.src.view_of()[r.at..r.at + e.len].eq(e) { r.at += e.len; return node(mut b, Node { k: K_ERR, a: i.to_u32() }) }
+        }
+        return r.fail()
+    }
+    // 'Quoted sheet'!A1 or Sheet!A1
+    let mark = r.at
+    let name = ""
+    if c == 39 {
+        let s: Vec<u8> = []
+        r.at += 1
+        while r.at < r.src.len() {
+            if r.src[r.at] == 39 { if r.at + 1 < r.src.len() && r.src[r.at + 1] == 39 { r.at += 1 } else { break } }
+            s.push(r.src[r.at])
+            r.at += 1
+        }
+        r.at += 1
+        name = std.text.from_utf8_lossy(s)
+        if r.peek() != 33 { return r.fail() }
+    } else if letter(c) || c == 95 || c >= 128 {
+        while word(r.peek()) { r.at += 1 }
+        name = std.text.from_utf8_lossy(r.src.view_of()[mark..r.at])
+    }
+    if name.len > 0 && r.peek() == 33 {
+        r.at += 1
+        for i in 0..b.sheets.len() { if b.sheets[i].name.eq_ignore_ascii_case(name) { return r.reference(mut b, i, true) ?? r.fail() } }
+        return r.fail()
+    }
+    r.at = mark
+    if r.reference(mut b, r.sheet, false) is .Some(x) { return x }
+    if digit(c) || c == 46 {
+        while digit(r.peek()) || r.peek() == 46 { r.at += 1 }
+        if (r.peek() & 0xdf) == 69 {
+            let e = r.at
+            r.at += 1
+            if r.peek() == 43 || r.peek() == 45 { r.at += 1 }
+            if digit(r.peek()) { while digit(r.peek()) { r.at += 1 } } else { r.at = e }
+        }
+        let x = std.num.parse_f64_bytes(r.src.view_of()[mark..r.at]) catch { _ => { return r.fail() } }
+        let bits = x.to_bits()
+        return node(mut b, Node { k: K_NUM, a: (bits >> 32).to_u32(), b: (bits & 0xffffffff).to_u32() })
+    }
+    if name.len == 0 { return r.fail() }
+    r.at = mark + name.len
+    let up = std.text.upper(name)
+    if r.peek() == 40 {
+        r.at += 1
+        let f = func_id(up)
+        let first = NONE
+        let last = NONE
+        let n: u16 = 0
+        if !r.eat(41) {
+            loop {
+                r.skip()
+                let x = if r.peek() == 44 || r.peek() == 41 { node(mut b, Node { k: K_MISSING }) } else { r.expr(mut b, 1) }
+                if r.bad { return 0 }
+                if first == NONE { first = x } else { b.nodes[last.to_u64()].next = x }
+                last = x
+                n += 1
+                if r.eat(41) { break }
+                if !r.eat(44) { return r.fail() }
+            }
+        }
+        let id = if f == 255 { b.pool.add(up).to_u32() } else { 0 }
+        return node(mut b, Node { k: K_CALL, a: first, b: id, s: n, f })
+    }
+    if up == "TRUE" || up == "FALSE" { return node(mut b, Node { k: K_BOOL, a: if up == "TRUE" { 1 } else { 0 } }) }
+    for i in 0..b.names.len() { if b.names[i].0.eq_ignore_ascii_case(name) { return node(mut b, Node { k: K_NAME, a: i.to_u32() }) } }
+    let id = b.pool.add(name)
+    node(mut b, Node { k: K_NAME, a: NONE, b: id.to_u32() })
+}
+
+fn Reader.unary(mut r: Reader, mut b: book.Book) -> u32 {
+    r.skip()
+    if r.eat(45) { let x = r.unary(mut b); return node(mut b, Node { k: K_NEG, a: x }) }
+    if r.eat(43) { let x = r.unary(mut b); return node(mut b, Node { k: K_PLUS, a: x }) }
+    let x = r.atom(mut b)
+    while r.eat(37) { x = node(mut b, Node { k: K_PCT, a: x }) }
+    x
+}
+
+fn Reader.op(mut r: Reader) -> u8 {
+    r.skip()
+    for i in 0..12u64 {
+        let o: [u8] = OPS[i]
+        if r.at + o.len <= r.src.len() && r.src.view_of()[r.at..r.at + o.len].eq(o) { return i.to_u8() }
+    }
+    255
+}
+
+fn Reader.expr(mut r: Reader, mut b: book.Book, low: u8) -> u32 {
+    r.depth += 1
+    if r.depth > 120 { r.depth -= 1; return r.fail() }
+    let left = r.unary(mut b)
+    loop {
+        if r.bad { break }
+        let o = r.op()
+        if o == 255 || PREC[o.to_u64()] < low { break }
+        r.at += OPS[o.to_u64()].len
+        let right = r.expr(mut b, PREC[o.to_u64()] + 1)
+        left = node(mut b, Node { k: K_BIN, f: o, a: left, b: right })
+    }
+    r.depth -= 1
+    left
+}
+
+fn parse(mut b: book.Book, src: [u8], sheet: u64, dr: i64, dc: i64) -> u32 {
+    let keep = b.nodes.len()
+    let r = Reader { src: src.to_vec(), sheet, dr, dc }
+    let root = r.expr(mut b, 1)
+    r.skip()
+    if r.bad || r.at < r.src.len() { b.nodes.truncate(keep); return NONE }
+    root
+}
+
+/// A typed formula; NONE when it does not parse.
+pub fn book.Book.add_formula(mut b: book.Book, text: str, sheet: u64) -> u32 {
+    let root = parse(mut b, text, sheet, 0, 0)
+    if root == NONE { return NONE }
+    let id = b.pool.add(text)
+    b.formulas.push(Formula { text: id.to_u32(), root, sheet: sheet.to_u32(), value: cell.EMPTY })
+    (b.formulas.len() - 1).to_u32()
+}
+
+/// A formula from a file, read only when something needs it. `like` shares another's text.
+pub fn book.Book.load_formula(mut b: book.Book, text: u32, sheet: u64, dr: i32, dc: i32, value: u64) -> u64 {
+    b.formulas.push(Formula { text, dr, dc, sheet: sheet.to_u32(), epoch: if value == cell.EMPTY { 0 } else { b.epoch }, value })
+    b.formulas.len() - 1
+}
+
+fn ready(mut b: book.Book, i: u64) -> u32 {
+    let f = b.formulas[i]
+    if f.root != NONE { return f.root }
+    let src = b.pool.get(f.text.to_u64()).to_vec()
+    let root = parse(mut b, src, f.sheet.to_u64(), f.dr.to_i64(), f.dc.to_i64())
+    if root == NONE { root = BAD }
+    b.formulas[i].root = root
+    root
+}
+
+pub fn book.Book.parse_all(mut b: book.Book) {
+    while b.parsed < b.formulas.len() { ready(mut b, b.parsed); b.parsed += 1 }
+    for i in 0..b.names.len() { name_root(mut b, i) }
+}
+
+fn name_root(mut b: book.Book, i: u64) -> u32 {
+    if b.names[i].2 == NONE {
+        let src = b.names[i].1.clone()
+        let root = parse(mut b, src, 0, 0, 0)
+        b.names[i].2 = if root == NONE { BAD } else { root }
+    }
+    b.names[i].2
+}
+
+/// The text a defined name stands for, after any rows and columns moved.
+pub fn book.Book.name_text(b: book.Book, i: u64) -> str {
+    let root = b.names[i].2
+    if root >= BAD { return b.names[i].1.clone() }
+    let out = ""
+    write(b, root, mut out)
+    out
+}
+
+pub fn book.Book.copy_formula(mut b: book.Book, i: u64, sheet: u64, dr: i64, dc: i64) -> u64 {
+    let f = b.formulas[i]
+    let text = b.formula_text(i)
+    let id = b.pool.add(text)
+    let root = parse(mut b, text, sheet, dr, dc)
+    b.formulas.push(Formula { text: id.to_u32(), dr: dr.to_i32(), dc: dc.to_i32(), root: if root == NONE { BAD } else { root }, sheet: sheet.to_u32(), value: f.value })
+    b.formulas.len() - 1
+}
+
+// ---- writing
+
+pub fn sheet_ref(name: str) -> str {
+    let b: [u8] = name
+    let plain = b.len > 0 && !digit(b[0])
+    for c in b { if !word(c) || c == 46 { plain = false } }
+    if plain { name.clone() } else { "'${std.text.replace(name, "'", "''")}'" }
+}
+
+fn put_spot(mut out: str, n: Node) {
+    if n.b != WHOLE { if n.f & 2 != 0 { out.push("$") }; out.push(col_name(n.b.to_u64())) }
+    if n.a != WHOLE { if n.f & 1 != 0 { out.push("$") }; out.push_i64(n.a.to_i64() + 1) }
+}
+
+fn write(b: book.Book, i: u32, mut out: str) {
+    let n = b.nodes[i.to_u64()]
+    match n.k {
+        0 => out.push(numfmt.exact(std.f64.from_bits((n.a.to_u64() << 32) | n.b.to_u64())))
+        1 => { out.push("\""); out.push(std.text.replace(b.pool.str(n.a.to_u64()), "\"", "\"\"")); out.push("\"") }
+        2 => out.push(if n.a != 0 { "TRUE" } else { "FALSE" })
+        3 => out.push(cell.ERRORS[n.a.to_u64()])
+        4 => { if n.f & 4 != 0 { out.push(sheet_ref(b.sheets[n.s.to_u64()].name)); out.push("!") }; put_spot(mut out, n) }
+        5 => {
+            let p = b.nodes[n.a.to_u64()]
+            let q = b.nodes[n.a.to_u64() + 1]
+            if p.f & 4 != 0 { out.push(sheet_ref(b.sheets[n.s.to_u64()].name)); out.push("!") }
+            if q.a == WHOLE { p.a = WHOLE }
+            if q.b == WHOLE { p.b = WHOLE }
+            put_spot(mut out, p)
+            out.push(":")
+            put_spot(mut out, q)
+        }
+        6 => { write(b, n.a, mut out); out.push(OPS[n.f.to_u64()]); write(b, n.b, mut out) }
+        7 => { out.push("-"); write(b, n.a, mut out) }
+        8 => { write(b, n.a, mut out); out.push("%") }
+        9 => {
+            out.push(if n.f == 255 { b.pool.str(n.b.to_u64()) } else { func_name(n.f) })
+            out.push("(")
+            let a = n.a
+            while a != NONE {
+                if a != n.a { out.push(",") }
+                write(b, a, mut out)
+                a = b.nodes[a.to_u64()].next
+            }
+            out.push(")")
+        }
+        11 => out.push(if n.a == NONE { b.pool.str(n.b.to_u64()) } else { b.names[n.a.to_u64()].0 })
+        12 => { out.push("("); write(b, n.a, mut out); out.push(")") }
+        13 => { out.push("+"); write(b, n.a, mut out) }
+        _ => {}
+    }
+}
+
+/// The text after the equals sign.
+pub fn book.Book.formula_text(mut b: book.Book, i: u64) -> str {
+    let root = ready(mut b, i)
+    if root == BAD { return b.pool.str(b.formulas[i].text.to_u64()) }
+    let out = ""
+    write(b, root, mut out)
+    out
+}
+
+// ---- keeping references right
+
+/// Where a span lands after rows or columns come or go; .None when all of it is deleted.
+pub fn moved(lo: u64, hi: u64, at: u64, n: u64, insert: bool) -> Option<(u64, u64)> {
+    if insert { return .Some((if lo >= at { lo + n } else { lo }, if hi >= at { hi + n } else { hi })) }
+    if lo >= at && hi < at + n { return .None }
+    let a = if lo < at { lo } else if lo < at + n { at } else { lo - n }
+    let z = if hi < at { hi } else if hi < at + n { at - 1 } else { hi - n }
+    .Some((a, z))
+}
+
+fn save_node(mut b: book.Book, i: u64, n: Node) {
+    let old = b.nodes[i]
+    b.step.nodes.push((i.to_u32(), old))
+    b.nodes[i] = n
+}
+
+pub fn book.Book.shift_refs(mut b: book.Book, sh: u64, at: u64, n: u64, rows: bool, insert: bool) {
+    let i: u64 = 0
+    while i < b.nodes.len() {
+        let x = b.nodes[i]
+        // The two ends of a range come right before the range node itself.
+        let range = x.k == K_REF && i + 2 < b.nodes.len() && b.nodes[i + 2].k == K_RANGE && b.nodes[i + 2].a.to_u64() == i
+        if x.k == K_REF && x.s.to_u64() == sh {
+            let y = if range { b.nodes[i + 1] } else { x }
+            let lo = if rows { x.a } else { x.b }
+            let hi = if rows { y.a } else { y.b }
+            if hi != WHOLE {
+                if moved(lo.to_u64(), hi.to_u64(), at, n, insert) is .Some(p) {
+                    if p.0 != lo.to_u64() { if rows { x.a = p.0.to_u32() } else { x.b = p.0.to_u32() }; save_node(mut b, i, x) }
+                    if range && p.1 != hi.to_u64() { if rows { y.a = p.1.to_u32() } else { y.b = p.1.to_u32() }; save_node(mut b, i + 1, y) }
+                } else {
+                    let k = if range { i + 2 } else { i }
+                    save_node(mut b, k, Node { k: K_ERR, a: cell.REF.to_u32(), next: b.nodes[k].next })
+                }
+            }
+        }
+        i += if range { 3 } else { 1 }
+    }
+}
+
+/// Does any formula read inside this area? Volatile functions and names count as yes.
+pub fn reads(nodes: Vec<Node>, sh: u64, box: book.Area) -> bool {
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        if n.k == K_REF && n.s.to_u64() == sh { if box.has(n.a.to_u64(), n.b.to_u64()) { return true } }
+        else if n.k == K_RANGE && n.s.to_u64() == sh {
+            let p = nodes[n.a.to_u64()]
+            let q = nodes[n.a.to_u64() + 1]
+            if box.meets(book.Area { r0: p.a.to_u64(), c0: p.b.to_u64(), r1: q.a.to_u64(), c1: q.b.to_u64() }) { return true }
+        }
+        else if n.k == K_NAME || (n.k == K_CALL && (n.f == 76 || n.f == 77 || n.f == 113 || n.f == 114)) { return true }
+    }
+    false
+}
+
+// ---- values
+
+/// A result while working: one value, a stretch of cells, or a computed grid.
+pub enum V { One(cell.Val), Cells(u64, book.Area), Grid(u64, Vec<cell.Val>) }
+
+/// Value of formula `i` as a cell. Long chains run off a list instead of the stack.
+pub fn book.Book.result(mut b: book.Book, i: u64, r: u64, c: u64) -> u64 needs { os.C } {
+    if b.formulas[i].epoch == b.epoch { return b.formulas[i].value }
+    if b.depth > 0 { return step_in(mut b, i, r, c) }
+    let todo: Vec<(u32, u64, u64)> = [(i.to_u32(), r, c)]
+    while todo.len() > 0 {
+        let top = todo[todo.len() - 1]
+        let t = top.0.to_u64()
+        b.wants = NONE
+        let v = work(mut b, t, top.1, top.2)
+        if b.wants == NONE {
+            b.formulas[t].value = v
+            b.formulas[t].epoch = b.epoch
+            todo.truncate(todo.len() - 1)
+        } else {
+            b.formulas[t].epoch = QUEUED
+            todo.push((b.wants, b.need.r.to_u64(), b.need.c.to_u64()))
+        }
+    }
+    b.formulas[i].value
+}
+
+fn step_in(mut b: book.Book, i: u64, r: u64, c: u64) -> u64 needs { os.C } {
+    let e = b.formulas[i].epoch
+    if e == BUSY || e == QUEUED { return cell.error(cell.CIRC) }
+    if b.wants != NONE { return cell.EMPTY }
+    if b.depth >= 60 { b.wants = i.to_u32(); b.need = Spot { r: r.to_u32(), c: c.to_u32() }; return cell.EMPTY }
+    let v = work(mut b, i, r, c)
+    if b.wants != NONE { b.formulas[i].epoch = 0; return cell.EMPTY }
+    b.formulas[i].value = v
+    b.formulas[i].epoch = b.epoch
+    v
+}
+
+fn work(mut b: book.Book, i: u64, r: u64, c: u64) -> u64 needs { os.C } {
+    let root = ready(mut b, i)
+    if root == BAD { return b.formulas[i].value }
+    b.formulas[i].epoch = BUSY
+    let was = b.here
+    b.here = Spot { r: r.to_u32(), c: c.to_u32() }
+    b.depth += 1
+    let v = eval(mut b, root)
+    let one = single(mut b, v)
+    b.depth -= 1
+    b.here = was
+    if b.wants != NONE { return cell.EMPTY }
+    if one is .Empty { return cell.num(0.0) }
+    b.pack(one)
+}
+
+pub fn single(mut b: book.Book, v: V) -> cell.Val needs { os.C } {
+    match v {
+        .One(x) => x.clone()
+        .Cells(s, a) => b.value(s, a.r0, a.c0)
+        .Grid(_, g) => if g.len() > 0 { g[0].clone() } else { .Empty }
+    }
+}
+
+pub fn err(e: u8) -> V { .One(.Err(e)) }
+pub fn num(x: f64) -> V { .One(if x.is_finite() { .Num(x) } else { .Err(cell.NUMERR) }) }
+pub fn text(move s: str) -> V { .One(.Str(s)) }
+pub fn truth(t: bool) -> V { .One(.Bool(t)) }
+
+pub fn parse_number(s: str) -> Option<f64> {
+    if s.len == 0 { return .None }
+    if entry.read(s, "General", 45000.0).val is .Num(x) { .Some(x) } else { .None }
+}
+
+/// As a number, the way arithmetic wants it; the error code otherwise.
+pub fn to_num(v: cell.Val) -> Result<f64, u8> {
+    match v {
+        .Num(x) => .Ok(x)
+        .Empty => .Ok(0.0)
+        .Bool(t) => .Ok(if t { 1.0 } else { 0.0 })
+        .Str(s) => if parse_number(s) is .Some(x) { .Ok(x) } else { .Err(cell.VALUE) }
+        .Err(e) => .Err(e)
+    }
+}
+
+pub fn to_text(v: cell.Val) -> str {
+    match v {
+        .Num(x) => numfmt.exact(x)
+        .Empty => ""
+        .Bool(t) => if t { "TRUE" } else { "FALSE" }
+        .Str(s) => s.clone()
+        .Err(e) => cell.ERRORS[e.to_u64()].clone()
+    }
+}
+
+fn rank_of(v: cell.Val) -> u8 { match v { .Empty => 0, .Num(_) => 1, .Str(_) => 2, .Bool(_) => 3, .Err(_) => 4 } }
+
+/// -1, 0 or 1 in Excel's order: numbers, text without case, booleans. Empty matches 0 and "".
+pub fn compare(x: cell.Val, y: cell.Val) -> i64 {
+    if x is .Num(a) { if y is .Num(b) { return if near_zero(a - b, a) == 0.0 { 0 } else if a < b { -1 } else if a > b { 1 } else { 0 } } }
+    if x is .Str(a) { if y is .Str(b) {
+        if a == b { return 0 }
+        let p = std.text.lower(a)
+        let q = std.text.lower(b)
+        return if p < q { -1 } else if p > q { 1 } else { 0 }
+    } }
+    if x is .Bool(a) { if y is .Bool(b) { return if a == b { 0 } else if a { 1 } else { -1 } } }
+    if x is .Empty { return match y { .Empty => 0, .Num(b) => if 0.0 < b { -1 } else if b < 0.0 { 1 } else { 0 }, .Str(b) => if b.len == 0 { 0 } else { -1 }, _ => -1 } }
+    if y is .Empty { return -compare(y, x) }
+    let p = rank_of(x)
+    let q = rank_of(y)
+    if p < q { -1 } else if p > q { 1 } else { 0 }
+}
+
+fn binary(op: u8, x: cell.Val, y: cell.Val) -> cell.Val {
+    if x is .Err(e) { return .Err(e) }
+    if y is .Err(e) { return .Err(e) }
+    if op < 6 {
+        let c = compare(x, y)
+        return .Bool(match op { 0 => c == 0, 1 => c != 0, 2 => c <= 0, 3 => c >= 0, 4 => c < 0, _ => c > 0 })
+    }
+    if op == 6 { return .Str("${to_text(x)}${to_text(y)}") }
+    let p = match to_num(x) { .Ok(n) => n, .Err(e) => { return .Err(e) } }
+    let q = match to_num(y) { .Ok(n) => n, .Err(e) => { return .Err(e) } }
+    if op == 10 && q == 0.0 { return .Err(cell.DIV0) }
+    let r = match op { 7 => near_zero(p + q, p), 8 => near_zero(p - q, p), 9 => p * q, 10 => p / q, _ => std.f64.pow(p, q) }
+    if r.is_finite() { .Num(r) } else { .Err(cell.NUMERR) }
+}
+
+/// Excel calls a sum zero when only rounding noise is left of it.
+pub fn near_zero(r: f64, p: f64) -> f64 { if r != 0.0 && r.abs() < p.abs() * 5e-16 { 0.0 } else { r } }
+
+fn cells_of(b: book.Book, s: u64, a: book.Area) -> book.Area { b.sheets[s].used(a) }
+
+/// Size as (rows, columns).
+pub fn size(b: book.Book, v: V) -> (u64, u64) {
+    match v {
+        .One(_) => (1, 1)
+        .Cells(s, a0) => { let a = cells_of(b, s, a0); if a.r1 < a.r0 || a.c1 < a.c0 { (0, 0) } else { (a.r1 - a.r0 + 1, a.c1 - a.c0 + 1) } }
+        .Grid(w, g) => (g.len() / std.num.max(w, 1), w)
+    }
+}
+
+pub fn pick(mut b: book.Book, v: V, r: u64, c: u64) -> cell.Val needs { os.C } {
+    match v {
+        .One(x) => x.clone()
+        .Cells(s, a) => b.value(s, a.r0 + r, a.c0 + c)
+        .Grid(w, g) => if c < w && r * w + c < g.len() { g[r * w + c].clone() } else { .Err(cell.NA) }
+    }
+}
+
+pub fn is_one(v: V) -> bool { match v { .One(_) => true, .Cells(_, a) => a.one(), .Grid(_, g) => g.len() == 1 } }
+
+/// Applies `f` to every pair, stretching a single value over a grid.
+pub fn zip(mut b: book.Book, op: u8, x: V, y: V) -> V needs { os.C } {
+    if is_one(x) && is_one(y) { return .One(binary(op, single(mut b, x), single(mut b, y))) }
+    let p = size(b, x)
+    let q = size(b, y)
+    let rows = std.num.max(p.0, q.0)
+    let width = std.num.max(p.1, q.1)
+    if rows * width > 20000000 { return err(cell.NUMERR) }
+    let out: Vec<cell.Val> = Vec.with_capacity<cell.Val>(rows * width)
+    for r in 0..rows { for c in 0..width {
+        if (p.0 > 1 && r >= p.0) || (q.0 > 1 && r >= q.0) || (p.1 > 1 && c >= p.1) || (q.1 > 1 && c >= q.1) { out.push(.Err(cell.NA)); continue }
+        let l = pick(mut b, x, if p.0 <= 1 { 0 } else { r }, if p.1 <= 1 { 0 } else { c })
+        let m = pick(mut b, y, if q.0 <= 1 { 0 } else { r }, if q.1 <= 1 { 0 } else { c })
+        out.push(binary(op, l, m))
+    } }
+    .Grid(width, out)
+}
+
+pub fn eval(mut b: book.Book, i: u32) -> V needs { os.C } {
+    if b.wants != NONE { return .One(.Empty) }
+    let n = b.nodes[i.to_u64()]
+    match n.k {
+        0 => .One(.Num(std.f64.from_bits((n.a.to_u64() << 32) | n.b.to_u64())))
+        1 => .One(.Str(b.pool.str(n.a.to_u64())))
+        2 => truth(n.a != 0)
+        3 => err(n.a.to_u8())
+        4 => .Cells(n.s.to_u64(), book.Area { r0: n.a.to_u64(), c0: n.b.to_u64(), r1: n.a.to_u64(), c1: n.b.to_u64() })
+        5 => {
+            let p = b.nodes[n.a.to_u64()]
+            let q = b.nodes[n.a.to_u64() + 1]
+            .Cells(n.s.to_u64(), book.Area { r0: p.a.to_u64(), c0: p.b.to_u64(), r1: q.a.to_u64(), c1: q.b.to_u64() })
+        }
+        6 => { let x = eval(mut b, n.a); let y = eval(mut b, n.b); zip(mut b, n.f, x, y) }
+        7 => { let x = eval(mut b, n.a); zip(mut b, 9, x, .One(.Num(-1.0))) }
+        8 => { let x = eval(mut b, n.a); zip(mut b, 10, x, .One(.Num(100.0))) }
+        9 => {
+            if n.f == 255 { return err(cell.NAME) }
+            let args: Vec<u32> = []
+            let a = n.a
+            while a != NONE { args.push(a); a = b.nodes[a.to_u64()].next }
+            fns.call(mut b, n.f, args)
+        }
+        11 => {
+            if n.a == NONE { return err(cell.NAME) }
+            let root = name_root(mut b, n.a.to_u64())
+            if root == BAD || b.depth > 50 { return err(cell.NAME) }
+            b.depth += 1
+            let v = eval(mut b, root)
+            b.depth -= 1
+            v
+        }
+        12 => eval(mut b, n.a)
+        13 => eval(mut b, n.a)
+        _ => .One(.Empty)
+    }
+}
+
+pub fn missing(b: book.Book, i: u32) -> bool { b.nodes[i.to_u64()].k == K_MISSING }

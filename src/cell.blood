@@ -1,0 +1,39 @@
+/// One cell in 64 bits: an f64, or a tag in the NaN space with a 32 bit payload.
+namespace cell
+
+const TAG: u64 = 0xfff8000000000000
+pub const EMPTY: u64 = TAG
+pub const NUM: u8 = 1
+pub const STR: u8 = 2
+pub const BOOL: u8 = 3
+pub const ERR: u8 = 4
+pub const CALC: u8 = 5
+
+pub const NULL_: u8 = 0
+pub const DIV0: u8 = 1
+pub const VALUE: u8 = 2
+pub const REF: u8 = 3
+pub const NAME: u8 = 4
+pub const NUMERR: u8 = 5
+pub const NA: u8 = 6
+pub const CIRC: u8 = 7
+pub const ERRORS: [str; 8] = ["#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#CIRC!"]
+
+@inline pub fn kind(v: u64) -> u8 { if v < TAG { NUM } else { ((v >> 32) & 0xff).to_u8() } }
+@inline pub fn payload(v: u64) -> u64 { v & 0xffffffff }
+@inline fn tag(k: u8, p: u64) -> u64 { TAG | (k.to_u64() << 32) | p }
+@inline pub fn str_at(i: u64) -> u64 { tag(STR, i) }
+@inline pub fn truth(b: bool) -> u64 { tag(BOOL, if b { 1 } else { 0 }) }
+@inline pub fn error(e: u8) -> u64 { tag(ERR, e.to_u64()) }
+@inline pub fn calc(i: u64) -> u64 { tag(CALC, i) }
+@inline pub fn num(x: f64) -> u64 { if x.is_finite() { x.to_bits() } else { error(NUMERR) } }
+
+/// What a cell holds once formulas are worked out.
+pub enum Val { Empty, Num(f64), Str(str), Bool(bool), Err(u8) }
+
+test "cells round trip" {
+    for x in [0.0f64, -0.0, 1.5, -1e308, 5e-324] { assert kind(num(x)) == NUM && std.f64.from_bits(num(x)) == x }
+    assert kind(EMPTY) == 0
+    assert kind(str_at(77)) == STR && payload(str_at(77)) == 77
+    assert kind(num(1.0 / 0.0)) == ERR
+}

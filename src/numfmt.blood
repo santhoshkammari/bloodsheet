@@ -1,0 +1,446 @@
+/// Excel number format codes.
+namespace numfmt
+
+pub const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+pub const DAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+pub const NONE: u32 = 0xffffffff
+
+pub struct Shown { text: str, color: u32 = NONE }
+
+@inline fn one_of(set: [u8], c: u8) -> bool { for x in set { if x == c { return true } }; false }
+
+fn trim_zeros(mut s: str) {
+    if !s.contains(".") { return }
+    let n = s.len
+    while s.byte(n - 1) == 48 { n -= 1 }
+    if s.byte(n - 1) == 46 { n -= 1 }
+    s = s[0..n].clone()
+}
+
+/// General: up to `digits` significant digits (Excel shows at most 11 characters).
+pub fn general(v: f64, digits: u64) -> str {
+    let a = v.abs()
+    if a == 0.0 { return "0" }
+    let s = ""
+    let whole = std.f64.max(a.log10().floor() + 1.0, 1.0)
+    if a >= 1e11 || a < 1e-9 || whole > digits.to_f64() {
+        s.push_f64_sci(v, std.num.clamp(digits.to_i64() - 5, 0, 5).to_u8())
+        let e = s.find("e") ?? s.len
+        let m = s[0..e].clone()
+        trim_zeros(mut m)
+        let x: view str = s[std.num.min(e + 1, s.len)..s.len]
+        let minus = x.starts_with("-")
+        let ds: view str = if minus || x.starts_with("+") { x[1..x.len] } else { x }
+        let zero = if ds.len < 2 { "0" } else { "" }
+        return "${m}E${if minus { "-" } else { "+" }}$zero$ds"
+    }
+    s.push_f64(v, std.num.clamp(digits.to_i64() - whole.to_i64(), 0, 9).to_u8())
+    trim_zeros(mut s)
+    if s == "-0" { s = "0" }
+    s
+}
+
+/// Every digit that matters, for the formula bar and files.
+pub fn exact(v: f64) -> str {
+    let s = ""
+    if v == v.trunc() && v.abs() < 1e15 { s.push_i64(v.to_i64()); return s }
+    if v.abs() >= 1e-5 && v.abs() < 1e15 {
+        s.push_f64_shortest(v)
+        if s.len < 24 && !s.contains("e") { return s }
+        s.clear()
+    }
+    s.push_f64_shortest_compact(v)
+    if s.contains("e") { std.text.upper(s) } else { s }
+}
+
+fn color_named(s: str) -> u32 {
+    let names: [(str, u32); 8] = [("black", 0), ("red", 0xff0000), ("blue", 0x0000ff), ("green", 0x008000), ("white", 0xffffff), ("yellow", 0xffff00), ("cyan", 0x00ffff), ("magenta", 0xff00ff)]
+    for n in names { if s.eq_ignore_ascii_case(n.0) { return n.1 } }
+    NONE
+}
+
+/// Splits a code at semicolons outside quotes.
+fn sections(code: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < code.len {
+        let c = code[i]
+        if c == 34 { i += 1; while i < code.len && code[i] != 34 { i += 1 } }
+        else if c == 92 { i += 1 }
+        else if c == 91 { while i < code.len && code[i] != 93 { i += 1 } }
+        else if c == 59 { out.push((from, i)); from = i + 1 }
+        i += 1
+    }
+    out.push((from, code.len))
+    out
+}
+
+/// Walks the code outside quotes, escapes and brackets.
+fn has(code: [u8], any: [u8]) -> bool {
+    let i: u64 = 0
+    while i < code.len {
+        let c = code[i]
+        if c == 34 { i += 1; while i < code.len && code[i] != 34 { i += 1 } }
+        else if c == 92 || c == 95 || c == 42 { i += 1 }
+        else if c == 91 {
+            // [h], [mm] and [ss] count elapsed time; other brackets are colors and locales.
+            if i + 1 < code.len && one_of(b"hmsHMS", code[i + 1]) && one_of(any, 104) && color_free(code, i) { return true }
+            while i < code.len && code[i] != 93 { i += 1 }
+        }
+        else if one_of(any, c) { return true }
+        i += 1
+    }
+    false
+}
+
+fn color_free(code: [u8], at: u64) -> bool {
+    let i = at + 1
+    while i < code.len && code[i] != 93 { if !one_of(b"hmsHMS", code[i]) { return false }; i += 1 }
+    true
+}
+
+pub fn is_date(code: str) -> bool {
+    let b: [u8] = code
+    !code.eq_ignore_ascii_case("general") && has(b, b"ymdhsYMDHS") && !has(b, b"#?")
+}
+
+/// A date with a day, month or year in it, not a time of day or a length of time.
+pub fn has_day(code: str) -> bool {
+    let b: [u8] = code
+    is_date(code) && (has(b, b"ydYD") || !has(b, b"hsHS"))
+}
+
+pub fn format(v: f64, code: str) -> Shown {
+    if code.len == 0 || code.eq_ignore_ascii_case("general") { return Shown { text: general(v, 10) } }
+    let b: [u8] = code
+    let parts = sections(b)
+    let numeric = if parts.len() > 3 { 3 } else { parts.len() }
+    let pick: u64 = if numeric >= 2 && v < 0.0 { 1 } else if numeric >= 3 && v == 0.0 { 2 } else { 0 }
+    let sec = b[parts[pick].0..parts[pick].1]
+    let x = if pick == 1 { -v } else { v }
+    let out = Shown { text: "" }
+    if has(sec, b"ymdhsYMDHS") && !has(sec, b"#?") { date(x, sec, mut out) } else { number(x, sec, mut out) }
+    out
+}
+
+/// Text through a format: the fourth section, or unchanged.
+pub fn text(s: str, code: str) -> str {
+    let b: [u8] = code
+    let parts = sections(b)
+    if parts.len() < 4 && !(parts.len() == 1 && has(b, b"@")) { return s.clone() }
+    let sec = b[parts[parts.len() - 1].0..parts[parts.len() - 1].1]
+    let out = ""
+    let i: u64 = 0
+    while i < sec.len {
+        if sec[i] == 64 { out.push(s); i += 1 } else { i = literal(sec, i, mut out) }
+    }
+    out
+}
+
+/// Copies one literal piece and returns the index after it.
+fn literal(b: [u8], at: u64, mut out: str) -> u64 {
+    let c = b[at]
+    if c == 34 {
+        let i = at + 1
+        while i < b.len && b[i] != 34 { i += 1 }
+        out.push(std.text.from_utf8_lossy(b[at + 1..i]))
+        return i + 1
+    }
+    if c == 95 { out.push(" "); return at + 2 }
+    if c == 42 { return at + 2 }
+    if c == 91 {
+        let i = at + 1
+        while i < b.len && b[i] != 93 { i += 1 }
+        // [$€-407] carries a currency symbol.
+        if at + 1 < b.len && b[at + 1] == 36 {
+            let e = at + 2
+            while e < i && b[e] != 45 { e += 1 }
+            out.push(std.text.from_utf8_lossy(b[at + 2..e]))
+        }
+        return i + 1
+    }
+    let from = if c == 92 { at + 1 } else { at }
+    let to = std.num.min(b.len, from + (if from < b.len { std.text.scalar_len(b[from]) } else { 0 }))
+    out.push(std.text.from_utf8_lossy(b[from..to]))
+    std.num.max(to, at + 1)
+}
+
+fn bracket_color(b: [u8], mut out: Shown) {
+    if b.len > 2 && b[0] == 91 {
+        let e: u64 = 1
+        while e < b.len && b[e] != 93 { e += 1 }
+        let c = color_named(std.text.from_utf8_lossy(b[1..e]))
+        if c != NONE { out.color = c }
+    }
+}
+
+fn number(v0: f64, b: [u8], mut out: Shown) {
+    bracket_color(b, mut out)
+    let v = v0
+    let ints: u64 = 0
+    let int_zeros: u64 = 0
+    let decs: u64 = 0
+    let dec_zeros: u64 = 0
+    let dot = false
+    let commas = false
+    let exp = false
+    let exp_zeros: u64 = 0
+    let slash = false
+    let general_at = false
+    let last_digit: u64 = 0
+    let first_digit: u64 = b.len
+    let i: u64 = 0
+    let sink = ""
+    let trailing: u64 = 0
+    while i < b.len {
+        let c = b[i]
+        if c == 48 || c == 35 || c == 63 {
+            trailing = 0
+            if exp { exp_zeros += 1 }
+            else if dot { decs += 1; if c == 48 { dec_zeros = decs } }
+            else { ints += 1; if c == 48 || int_zeros > 0 { int_zeros += 1 } }
+            if first_digit == b.len { first_digit = i }
+            last_digit = i
+        } else if c == 46 && !dot { dot = true; if first_digit == b.len { first_digit = i }; last_digit = i }
+        else if c == 44 && first_digit != b.len { trailing += 1; if !dot { commas = true } }
+        else if c == 37 { v = v * 100.0 }
+        else if (c == 69 || c == 101) && i + 1 < b.len && (b[i + 1] == 43 || b[i + 1] == 45) && first_digit != b.len {
+            exp = true
+            i += 1
+        }
+        else if c == 47 && first_digit != b.len { slash = true }
+        else if (c == 71 || c == 103) && i + 7 <= b.len && std.text.from_utf8_lossy(b[i..i + 7]).eq_ignore_ascii_case("general") { general_at = true; i += 6 }
+        else { i = literal(b, i, mut sink); continue }
+        i += 1
+    }
+    if general_at || first_digit == b.len {
+        // No digit places: only literals, or General with text around it.
+        i = 0
+        if v < 0.0 && general_at { out.text.push("-") }
+        while i < b.len {
+            if general_at && (b[i] == 71 || b[i] == 103) { out.text.push(general(v.abs(), 10)); i += 7 }
+            else if b[i] == 64 { out.text.push(general(v, 10)); i += 1 }
+            else if b[i] == 37 { out.text.push("%"); i += 1 }
+            else { i = literal(b, i, mut out.text) }
+        }
+        return
+    }
+    // Commas straight after the last digit scale by a thousand each.
+    let scale: u64 = 0
+    let j = last_digit + 1
+    while j < b.len && b[j] == 44 { v = v / 1000.0; scale += 1; j += 1 }
+    if commas && scale > 0 {
+        commas = false
+        for k in first_digit..last_digit { if b[k] == 44 { commas = true } }
+    }
+    if slash { fraction(v, b, first_digit, mut out); return }
+    let places = std.num.min(decs, 18).to_u8()
+    let digits = ""
+    let power: i64 = 0
+    if exp {
+        let a = v.abs()
+        if a > 0.0 {
+            power = a.log10().floor().to_i64()
+            let step = std.num.max(ints, 1).to_i64()
+            if step > 1 { power = dates.floor_div(power, step) * step }
+            a = a / std.f64.pow(10.0, power.to_f64())
+            if std.text.fmt_f64_fixed(a, places.to_u64()) == "10" || a >= 10.0 && step == 1 { a = a / 10.0; power += 1 }
+        }
+        digits.push_f64(a, places)
+        if step_over(digits, ints) { digits.clear(); digits.push_f64(a / 10.0, places); power += 1 }
+    } else if v.abs() < 1e21 { digits.push_f64(shown_half(v.abs()), places) } else { digits.push(exact(v.abs())) }
+    let zero = true
+    let ds: [u8] = digits
+    for c in ds { if c >= 49 && c <= 57 { zero = false; break } }
+    let at_dot = digits.find(".") ?? digits.len
+    let whole = digits[0..at_dot].clone()
+    let part: str = if at_dot < digits.len { digits[at_dot + 1..digits.len].clone() } else { "" }
+    if whole == "0" && int_zeros == 0 { whole = "" }
+    while whole.len < int_zeros { whole = "0$whole" }
+    let keep = part.len
+    while keep > dec_zeros && part.byte(keep - 1) == 48 { keep -= 1 }
+    if commas {
+        let g = ""
+        for k in 0..whole.len {
+            if k > 0 && (whole.len - k) % 3 == 0 { g.push(",") }
+            g.push(whole[k..k + 1])
+        }
+        whole = g
+    }
+    if v < 0.0 && !zero { out.text.push("-") }
+    // Literals inside the digit run (phone numbers, "000-00") are spread over the digits.
+    let mixed = false
+    i = first_digit
+    while i <= last_digit { if !one_of(b"0#?.,Ee+", b[i]) { mixed = true }; i += 1 }
+    i = 0
+    if mixed && !exp && decs == 0 {
+        let left = ints
+        let used: u64 = 0
+        while i < b.len {
+            let c = b[i]
+            if c == 48 || c == 35 || c == 63 {
+                let take = if whole.len > left - 1 { whole.len - (left - 1) - used } else { 0 }
+                out.text.push(whole[used..used + take])
+                used += take
+                left -= 1
+                i += 1
+            } else if c == 44 { i += 1 }
+            else if c == 37 { out.text.push("%"); i += 1 }
+            else { i = literal(b, i, mut out.text) }
+        }
+        return
+    }
+    while i < b.len {
+        if i == first_digit {
+            out.text.push(whole)
+            if dot { out.text.push("."); out.text.push(part[0..keep]) }
+            if exp {
+                out.text.push(if power < 0 { "E-" } else { "E+" })
+                let p = "${power.abs()}"
+                while p.len < exp_zeros { p = "0$p" }
+                out.text.push(p)
+            }
+            i = last_digit + 1 + scale
+        } else if b[i] == 37 { out.text.push("%"); i += 1 }
+        else { i = literal(b, i, mut out.text) }
+    }
+}
+
+fn step_over(digits: str, ints: u64) -> bool { (digits.find(".") ?? digits.len) > std.num.max(ints, 1) }
+
+/// Excel rounds what it would print with 15 digits, so 1.005 shows as 1.01.
+fn shown_half(v: f64) -> f64 { if v == 0.0 || v >= 1e15 { v } else { v * (1.0 + 4e-16) } }
+
+fn fraction(v: f64, b: [u8], first: u64, mut out: Shown) {
+    let i: u64 = first
+    let space = false
+    let den = ""
+    let after = false
+    while i < b.len {
+        if b[i] == 47 { after = true } else if b[i] == 32 && !after { space = true }
+        else if after && (b[i] == 63 || b[i] == 35 || (b[i] >= 48 && b[i] <= 57)) { den.push_byte(b[i]) }
+        i += 1
+    }
+    let a = v.abs()
+    let whole = if space { a.floor() } else { 0.0 }
+    let rest = a - whole
+    let bn: f64 = 0.0
+    let bd: f64 = 1.0
+    if den.len > 0 && den.byte(0) >= 49 && den.byte(0) <= 57 {
+        bd = std.num.parse_f64(den) ?? 1.0
+        bn = (rest * bd).round()
+    } else {
+        let best: f64 = 2.0
+        let top: u64 = if den.len >= 3 { 999 } else if den.len == 2 { 99 } else { 9 }
+        for d in 1..=top {
+            let n = (rest * d.to_f64()).round()
+            let e = (rest - n / d.to_f64()).abs()
+            if e < best - 1e-12 { best = e; bn = n; bd = d.to_f64() }
+        }
+    }
+    if bn == bd && space { whole += 1.0; bn = 0.0 }
+    if v < 0.0 { out.text.push("-") }
+    if space && (whole > 0.0 || bn == 0.0) { out.text.push_f64(whole, 0) }
+    if bn > 0.0 || !space {
+        if space && whole > 0.0 { out.text.push(" ") }
+        out.text.push_f64(bn, 0)
+        out.text.push("/")
+        out.text.push_f64(bd, 0)
+    }
+}
+
+fn two(mut s: str, v: i64, n: u64) {
+    if n >= 2 && v < 10 { s.push("0") }
+    s.push_i64(v)
+}
+
+fn date(v: f64, b: [u8], mut out: Shown) {
+    bracket_color(b, mut out)
+    if v < 0.0 { out.text.push("######"); return }
+    let lower = std.text.ascii_lower_str(std.text.from_utf8_lossy(b))
+    let ampm = lower.contains("am/pm") || lower.contains("a/p")
+    // Without fractional seconds in the code the time rounds to the shown second.
+    let t = dates.split(if lower.contains("s.0") || lower.contains("ss.0") { v } else { (v * 86400.0 + 1e-6).floor() / 86400.0 })
+    let clock = false
+    let i: u64 = 0
+    while i < b.len {
+        let c = std.text.ascii_lower(b[i])
+        let n: u64 = 1
+        while i + n < b.len && std.text.ascii_lower(b[i + n]) == c { n += 1 }
+        if c == 121 { if n > 2 { out.text.push_i64(t.y) } else { two(mut out.text, t.y % 100, 2) } }
+        else if c == 100 {
+            if n <= 2 { two(mut out.text, t.d, n) }
+            else {
+                let name = DAYS[t.wday.to_u64()]
+                out.text.push(if n == 3 { name[0..3] } else { name })
+            }
+        } else if c == 104 {
+            two(mut out.text, if ampm { (t.hh + 11) % 12 + 1 } else { t.hh }, n)
+            clock = true
+        } else if c == 115 {
+            two(mut out.text, t.ss, n)
+            clock = false
+            if i + n + 1 < b.len && b[i + n] == 46 && b[i + n + 1] == 48 {
+                let k: u64 = 0
+                while i + n + 1 + k < b.len && b[i + n + 1 + k] == 48 { k += 1 }
+                let f = std.text.fmt_f64_fixed(std.f64.min(t.frac, 0.9994), k)
+                out.text.push(f[1..f.len])
+                n += k + 1
+            }
+        } else if c == 109 {
+            // m means minutes after hours or before seconds.
+            let k = i + n
+            while k < b.len && !std.text.is_ascii_alpha(b[k]) && b[k] != 91 { k += 1 }
+            let minutes = n <= 2 && (clock || k < b.len && std.text.ascii_lower(b[k]) == 115)
+            if minutes { two(mut out.text, t.mm, n); clock = false }
+            else if n <= 2 { two(mut out.text, t.m, n) }
+            else {
+                let name = MONTHS[(t.m - 1).to_u64()]
+                out.text.push(if n == 3 { name[0..3] } else if n == 5 { name[0..1] } else { name })
+            }
+        } else if c == 97 && lower[i..lower.len].starts_with("am/pm") {
+            out.text.push(if t.hh < 12 { "AM" } else { "PM" })
+            n = 5
+        } else if c == 97 && lower[i..lower.len].starts_with("a/p") {
+            out.text.push(if t.hh < 12 { "A" } else { "P" })
+            n = 3
+        } else if c == 91 && i + 1 < b.len && color_free(b, i) {
+            let u = std.text.ascii_lower(b[i + 1])
+            let secs = (v * 86400.0 + 1e-6).floor().to_i64()
+            n = 1
+            while i + n < b.len && b[i + n] != 93 { n += 1 }
+            two(mut out.text, if u == 104 { secs / 3600 } else if u == 109 { secs / 60 } else { secs }, n - 1)
+            clock = u == 104
+            n += 1
+        } else {
+            i = literal(b, i, mut out.text)
+            continue
+        }
+        i += n
+    }
+}
+
+test "number formats" {
+    let cases: [(f64, str, str); 34] = [
+        (1234.5, "General", "1234.5"), (0.1 + 0.2, "General", "0.3"), (1e20, "General", "1E+20"), (123456789012.0, "General", "1.23457E+11")
+        (-0.5, "0%", "-50%"), (0.1234, "0.00%", "12.34%"), (1234567.891, "#,##0.00", "1,234,567.89"), (0.0, "#,##0", "0")
+        (-1234.0, "#,##0;(#,##0)", "(1,234)"), (5.0, "000", "005"), (0.5, "#.##", ".5"), (1.005, "0.00", "1.01")
+        (12345.0, "0.00E+00", "1.23E+04"), (0.00012, "0.0E+00", "1.2E-04"), (1234.5, "$#,##0.00", "$1,234.50")
+        (45351.75, "yyyy-mm-dd hh:mm", "2024-02-29 18:00"), (45351.0, "d-mmm-yy", "29-Feb-24"), (45351.0, "dddd, mmmm d, yyyy", "Thursday, February 29, 2024")
+        (0.75, "h:mm AM/PM", "6:00 PM"), (1.5, "[h]:mm", "36:00"), (0.5, "h:mm:ss", "12:00:00"), (1.25, "# ?/?", "1 1/4"), (0.5, "# ?/?", "1/2")
+        (1500000.0, "0.0,,\"M\"", "1.5M"), (5551234567.0, "(000) 000-0000", "(555) 123-4567"), (3.0, "0 \"apples\"", "3 apples")
+        (1234.0, "[$€-407]#,##0", "€1,234"), (0.0, "0;-0;\"-\"", "-"), (-0.001, "0.00", "0.00"), (99.995, "0.00", "100.00"), (9.99, "0.0E+00", "1.0E+01")
+        (0.000123, "General", "0.000123"), (12.0, "0.##", "12."), (45351.5, "m/d/yyyy h:mm", "2/29/2024 12:00")
+    ]
+    let bad: Vec<str> = []
+    for c in cases {
+        let got = format(c.0, c.1)
+        if got.text != c.2 { bad.push("${c.1} -> ${got.text} want ${c.2}") }
+    }
+    let none: Vec<str> = []
+    if bad.len() > 0 { let shown = dbg(std.text.join(bad, " | ")) }
+    assert bad == none
+    assert format(-5.0, "0;[Red]-0").color == 0xff0000
+    assert exact(0.1) == "0.1" && exact(1e300) == "1E300" && exact(-12.0) == "-12"
+}
