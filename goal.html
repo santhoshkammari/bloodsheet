@@ -26,9 +26,9 @@ ul,ol{margin:0;padding-left:20px}.m{color:var(--mut)}.w{grid-column:1/-1}
 <section><h2>Order of work</h2><ol><li>Start-up spike: prove 10 ms<li>Renderer and Excel layout<li>Cells, editing, undo, formulas<li>CSV at 10M rows<li>XLSX read and write, then the other formats<li>Ribbon actions<li>Benchmarks, README, release</ol></section>
 <section><h2>Risks</h2><ul><li>Blood is pre-alpha; the compiler version is pinned<li>The window manager adds its own delay after our first frame; it is reported separately<li>Wayland runs through XWayland in v0.1.0<li>Charts, pivots and macros are out of scope for v0.1.0</ul></section>
 <section class="w"><h2>Result for v0.1.0 (24 December 2026)</h2><table><tr><th>Target</th><th>Measured</th><th>Verdict</th></tr>
-<tr><td>Start</td><td>5.7 ms median, 6.1 ms p95 (50 runs, private X server). 14.0 ms when the CPU has gone idle. 18.8 ms on a real GNOME desktop, about 10 ms of it the window manager</td><td>Pass by the rule above; not under 10 ms on an idle CPU or a GNOME desktop</td></tr>
-<tr><td>Small file</td><td>1,000-row CSV 6.7 ms, XLSX 8.4 ms</td><td>Pass, same conditions</td></tr>
-<tr><td>Huge file</td><td>10,000,000 rows: first screen 6.9 ms, all rows found in 0.12 s (0.42 s from disk), last row reached, 20 of 20 sampled rows match</td><td>Pass</td></tr>
+<tr><td>Start</td><td>5.8 ms median, 7.4 ms p95 (50 runs, private X server). 14.4 ms when the CPU has gone idle. 19.6 ms on a real GNOME desktop, about 10 ms of it the window manager</td><td>Pass by the rule above; not under 10 ms on an idle CPU or a GNOME desktop</td></tr>
+<tr><td>Small file</td><td>1,000-row CSV 7.3 ms, XLSX 8.8 ms</td><td>Pass, same conditions</td></tr>
+<tr><td>Huge file</td><td>10,000,000 rows: first screen 7.3 ms, all rows found in 0.12 s (0.42 s from disk), last row reached, 20 of 20 sampled rows match</td><td>Pass</td></tr>
 <tr><td>Memory (PSS)</td><td>Empty 8 MB, 1K 9 MB, 1M 9 MB, 10M 11 MB. At 1M rows Gnumeric uses 787 MB and LibreOffice 304 MB</td><td>Reported</td></tr>
 <tr><td>Correct</td><td>97 real workbooks and 10 Parquet variants: 0 cells differ. Save and LibreOffice round trip: 0 differ</td><td>Pass</td></tr></table>
 <p class="m">Full tables and limits: README.md. Scripts: bench/ and tests/.</p></section>

@@ -34,16 +34,16 @@ Measured on a laptop: i5-1135G7, Ubuntu 24.04, `powersave` governor, files alrea
 
 | Opening | Median | 95th percentile |
 |---|---|---|
-| Empty window | 5.7 ms | 6.1 ms |
-| CSV, 1,000 rows | 6.7 ms | 7.2 ms |
-| XLSX, 1,000 rows | 8.4 ms | 9.9 ms |
-| CSV, 1,000,000 rows | 6.9 ms | 7.1 ms |
-| CSV, 10,000,000 rows | 6.9 ms | 7.7 ms |
+| Empty window | 5.8 ms | 7.4 ms |
+| CSV, 1,000 rows | 7.3 ms | 8.1 ms |
+| XLSX, 1,000 rows | 8.8 ms | 10.4 ms |
+| CSV, 1,000,000 rows | 7.1 ms | 8.4 ms |
+| CSV, 10,000,000 rows | 7.3 ms | 8.9 ms |
 
 Two things make it slower in daily use:
 
-- **A CPU that has gone idle.** With 0.15 s of rest before each start, an empty window takes 14.0 ms and the 1,000-row CSV 17.2 ms.
-- **The window manager.** On a real GNOME desktop an empty window takes 18.8 ms (20 runs). About 10 ms of that is GNOME placing the window.
+- **A CPU that has gone idle.** With 0.15 s of rest before each start, an empty window takes 14.4 ms and the 1,000-row CSV 15.6 ms.
+- **The window manager.** On a real GNOME desktop an empty window takes 19.6 ms (20 runs). About 10 ms of that is GNOME placing the window.
 
 **Ready and memory**, beside other programs. Ready means the window is up and the program has stopped working, checked every 0.05 s. Memory is PSS. Small files are the median of 3 runs, the 1,000,000-row file is one run.
 
@@ -57,7 +57,7 @@ Two things make it slower in daily use:
 
 The comparison is not like for like on big CSVs: the others load every cell, Bloodsheet only notes where rows begin. Work on a whole column has to read it: on 10,000,000 rows a sum takes about 1.3 s, and a sort about 7.6 s and 86 MB.
 
-**The 10,000,000-row CSV**: every row found in 0.12 s (0.42 s when the file is not in the disk cache), 2.2 ms of CPU per wheel step, 2.6 s to save after one edit.
+**The 10,000,000-row CSV**: every row found in 0.12 s (0.42 s when the file is not in the disk cache), 2.4 ms of CPU per wheel step, 2.2 s to save after one edit.
 
 **Correct**: every cell matched openpyxl in 97 real workbooks, and pyarrow in 10 kinds of Parquet file. After a save to xlsx and a round trip through LibreOffice, every value matched. In the 10,000,000-row file, 20 sampled rows matched, and editing one cell changed only that line.
 
