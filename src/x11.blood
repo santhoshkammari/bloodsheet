@@ -282,6 +282,23 @@ pub fn Window.title(mut x: Window, s: str) {
     x.property(win, x.atoms[2], x.atoms[3], 8, s)
 }
 
+/// Holds the pointer while a drag runs: events keep coming when the mouse leaves the
+/// window, and confine keeps their coordinates inside, so a release outside lands on
+/// the last in-window point instead of being lost or finalized on re-entry.
+pub fn Window.grab(mut x: Window) {
+    let win = x.base + WIN
+    x.req(26, 0, 24)
+    // Press, release and motion, both modes asynchronous: the keyboard keeps working
+    // while the pointer is held, focus untouched.
+    x.words([win, 0x0101104c, win, 0, 0])
+}
+
+/// Lets the pointer go when the drag ends.
+pub fn Window.ungrab(mut x: Window) {
+    x.req(27, 0, 8)
+    x.words([0])
+}
+
 /// Pointer shapes from the X cursor font: 0 arrow, 1 cross, 2 column resize, 3 text, 4 hand, 5 row resize.
 pub fn Window.pointer(mut x: Window, shape: u8) {
     if shape == x.cursor { return }
