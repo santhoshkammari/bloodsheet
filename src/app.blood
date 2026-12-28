@@ -95,9 +95,11 @@ pub struct App {
     owns: bool = false
     /// The last press was the second one at its place.
     twice: bool = false
+    /// The last press was the third one at its place.
+    thrice: bool = false
+    /// Counts the presses at a place, for double and triple clicks.
+    clicks: Clicks = Clicks {}
     rest_at: i64 = 0
-    press_x: i64 = 0
-    press_y: i64 = 0
     /// What to do once unsaved changes are dealt with.
     then: Cmd = .None
     want: str = ""
@@ -120,7 +122,6 @@ pub struct App {
     last_fill: u32 = 0xffff00
     last_color: u32 = 0xff0000
     last_border: u64 = 1
-    last_click: u32 = 0
     tip: bool = false
     bar_tall: bool = false
     tab_first: u64 = 0
