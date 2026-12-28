@@ -65,10 +65,10 @@ experiment with repro file, or dead).
 | v5 | varint 10-byte no overflow check | parquet.blood:11 | silent-wrong | held |
 | v6 | JSON BOM check tests first byte only | json.blood:60 | silent-wrong | EXPERIMENT DEAD: BOM json == clean json; valid JSON never starts 0xef |
 | v7 | json parsed twice on open | json.blood:62 | cosmetic | held |
-| v8 | single row > 1 GiB truncated | csv.blood:216 | silent-wrong | held |
-| v9 | block cache uncapped ~8 GiB | csv.blood:205 | crash | held |
+| v8 | single row > 1 GiB truncated | csv.blood:216 | silent-wrong | held (extreme edge; read cap 1<<30) |
+| v9 | block cache uncapped ~8 GiB | csv.blood:205 | crash | EXPERIMENT DEAD: ring of 8 blocks, csv.blood:72,207 |
 | v10 | phantom row when CSV grows after EOF scan | csv.blood:105 | silent-wrong | held |
-| v11 | jsonl read whole, no size guard | files.blood:68 | crash | held |
+| v11 | jsonl read whole, no size guard | files.blood:68 | crash | code-read; issue #24 (enhancement) |
 
 | s1 | save past CSV end: File.load starts[] unbounded | csv.blood:209 files.blood:126 | crash | code-read; issue #22 |
 | s2 | csv>xlsx row-limit check pre-scan | xlsx.blood:569 csv.blood:73 | corruption | EXPERIMENT 1.1M rows -> r=1100000, exit 0; issue #18 |
