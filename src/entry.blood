@@ -18,7 +18,7 @@ fn amount(s: str) -> Option<(f64, bool)> {
         // Groups of three after the first; only the last may carry decimals.
         let parts = std.text.split(s, ",")
         for i in 1..parts.len() { if (parts[i].find(".") ?? parts[i].len) != 3 || (i + 1 < parts.len() && parts[i].len != 3) { return .None } }
-        if parts[0].len == 0 || parts[0].len > 4 { return .None }
+        if parts[0].len == 0 || parts[0].len > 3 { return .None }
     }
     let t: str = if commas { std.text.replace(s, ",", "") } else { s.clone() }
     let b: [u8] = t
@@ -30,6 +30,7 @@ fn amount(s: str) -> Option<(f64, bool)> {
     }
     if !digits { return .None }
     let x = std.num.parse_f64(if b[0] == 43 { t[1..t.len].clone() } else { t.clone() }) catch { _ => { return .None } }
+    if !x.is_finite() { return .None }
     .Some((x, commas))
 }
 
@@ -116,4 +117,16 @@ test "typed values" {
         assert g.val is .Num(x) && (x - c.1).abs() < 1e-9
     }
     for s in ["2/30/2024", "abc", "1,23", "12 monkeys", "1-2-3-4"] { assert read(s, "General", 45000.0).val is .Str(_) }
+}
+
+test "entry edges" {
+    // #30: overflow exponents and a 4-digit first comma group must not become numbers.
+    for s in ["1e999", "-1e999", "1E999", "9999,999", "9999,999.5"] {
+        assert read(s, "General", 45000.0).val is .Str(_)
+    }
+    let ok: [(str, f64); 3] = [("999,999", 999999.0), ("1,234.5", 1234.5), ("1e3", 1000.0)]
+    for c in ok {
+        let g = read(c.0, "General", 45000.0)
+        assert g.val is .Num(x) && (x - c.1).abs() < 1e-9
+    }
 }
