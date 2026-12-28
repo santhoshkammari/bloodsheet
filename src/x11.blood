@@ -36,7 +36,7 @@ pub struct Window {
     depth: u8
     pub screen_w: i64
     pub screen_h: i64
-    max_req: u64
+    pub max_req: u64
     per_code: u64 = 0
     min_code: u8
     max_code: u8

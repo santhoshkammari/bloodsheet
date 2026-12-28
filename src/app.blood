@@ -126,6 +126,8 @@ pub struct App {
     // What the event loop does for the window after an event.
     pointer: u8 = 0
     offer: Option<str> = .None
+    /// The most bytes another app can take from a copy: the X connection's request size (0 until known).
+    clip_cap: u64 = 0
     ask_paste: bool = false
     paste_how: Cmd = .Paste
     quit: bool = false
