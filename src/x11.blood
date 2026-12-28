@@ -19,10 +19,15 @@ pub enum Event {
 }
 
 /// Atoms interned at start, in the order they are asked for.
-const NAMES: [str; 13] = [
+const NAMES: [str; 14] = [
     "WM_PROTOCOLS", "WM_DELETE_WINDOW", "_NET_WM_NAME", "UTF8_STRING", "CLIPBOARD", "TARGETS", "INCR"
     "BLOODSHEET_PASTE", "_NET_WM_ICON", "WM_CLASS", "_NET_WM_PID", "text/plain;charset=utf-8", "_NET_WM_STATE"
+    "WM_HINTS"
 ]
+
+/// The WM_HINTS value, the XWMHints layout in nine words: flags = InputHint|StateHint,
+/// input true, initial state NormalState, and nothing else set.
+const HINTS: [u32; 9] = [3, 1, 1, 0, 0, 0, 0, 0, 0]
 
 pub struct Window {
     fd: i32
@@ -256,6 +261,13 @@ fn Window.start(mut x: Window, title: str) needs { os.C } fails { NoDisplay } {
     x.property(win, x.atoms[9], 31, 8, "bloodsheet\0Bloodsheet\0")
     // Window icon: _NET_WM_ICON, CARDINAL (6), 32-bit ARGB images from wmicon.DATA.
     x.property(win, x.atoms[8], 6, 32, wmicon.DATA[0..wmicon.DATA.len])
+    // _NET_WM_PID: which process owns the window, one CARDINAL (6). WM_HINTS: takes input, starts normal.
+    x.req(18, 0, 28)
+    x.words([win, x.atoms[10], 6, 32, 1])
+    x.out.push_u32_le(os.C.getpid().to_u32())
+    x.req(18, 0, 60)
+    x.words([win, x.atoms[13], x.atoms[13], 32, 9])
+    for w in HINTS { x.out.push_u32_le(w) }
     x.req(18, 0, 28)
     x.words([win, x.atoms[0], 4, 32, 1, x.atoms[1]])
     x.req(55, 0, 16)
@@ -546,6 +558,19 @@ pub fn Window.next(mut x: Window, ms: i32) -> Option<Event> needs { os.C } fails
         x.take(p)
         x.flush()
     }
+}
+
+test "the window tells the WM its pid and input hints" {
+    let pid = false
+    let hints = false
+    for n in NAMES {
+        if n == "_NET_WM_PID" { pid = true }
+        if n == "WM_HINTS" { hints = true }
+    }
+    assert pid && hints
+    assert HINTS.len() == 9
+    assert HINTS[0] == 3 && HINTS[1] == 1 && HINTS[2] == 1
+    for w in HINTS[3..9] { assert w == 0 }
 }
 
 test "INCR clipboard: chunks typed INCR are kept, an empty INCR write ends it, the re-read gate reads one state byte" {

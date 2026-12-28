@@ -7,6 +7,7 @@ pub extern service C {
     fn read(fd: i32, mut b: [u8]) -> i64 = "read"
     fn write(fd: i32, b: [u8]) -> i64 = "write"
     fn poll(@ptr mut fds: [u8], n: u64, ms: i32) -> i32 = "poll"
+    fn getpid() -> i32 = "getpid"
     fn open(path: std.ffi.CStr, flags: i32) -> i32 = "open"
     fn creat(path: std.ffi.CStr, mode: u32) -> i32 = "creat"
     fn fsync(fd: i32) -> i32 = "fsync"
