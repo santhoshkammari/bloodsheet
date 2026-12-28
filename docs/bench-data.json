@@ -1,6 +1,7 @@
 {
   "cases": ["empty", "m100k"],
   "labels": ["Empty window", "100,000-row CSV"],
+  "headline": "A 100,000-row CSV: Bloodsheet opens it ~1,200× faster and stays ~25× lighter",
   "time_s": {
     "bloodsheet": {"empty": 0.006, "m100k": 0.0072},
     "gnumeric": {"empty": 0.26, "m100k": 8.69},
