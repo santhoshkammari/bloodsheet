@@ -219,7 +219,7 @@ pub fn App.dialog(mut a: App) {
             a.p.button("Cancel", x + 168, y + 80, 74, Act { c: .Cancel }, false)
         }
         .Help => {
-            let (x, y) = a.modal(560, 408, "Bloodsheet 0.2.0")
+            let (x, y) = a.modal(560, 408, "Bloodsheet 0.3.0")
             let _ = a.p.text(x + 18, y + 48, "A small, fast spreadsheet for Linux, written in Blood.", 13.0, 0, DIM)
             let keys: [(str, str); 24] = [
                 ("Ctrl+O", "Open"), ("Ctrl+S", "Save"), ("Ctrl+Shift+S", "Save as"), ("Ctrl+Z / Y", "Undo / redo"), ("Ctrl+C / X / V", "Copy / cut / paste"), ("Ctrl+Shift+V", "Paste values")
