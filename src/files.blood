@@ -15,6 +15,20 @@ pub fn leaf(path: str) -> str {
     path[i..path.len].clone()
 }
 
+/// JSON files are read whole into memory, so they get the csv block-read cap of 1 GiB.
+pub const JSON_CAP: u64 = 1u64 << 30
+
+fn json_guard(size: u64, path: str) fails { xlsx.Broken } {
+    if size > JSON_CAP { fail xlsx.Broken { why: "${leaf(path)} is too big to open. JSON files are limited to 1 GiB." } }
+}
+
+test "json files over the cap are refused" {
+    assert JSON_CAP == 1u64 << 30
+    json_guard(JSON_CAP, "data.jsonl")?
+    let raised = try { json_guard(JSON_CAP + 1, "data.jsonl")?; false } catch { _ => true }
+    assert raised
+}
+
 fn whole(fd: i32, size: u64) -> Vec<u8> needs { os.C } {
     let d: Vec<u8> = []
     os.read_at(fd, 0, size, mut d)
@@ -34,6 +48,33 @@ fn utf16(d: [u8]) -> Vec<u8> {
         else { xml.push_char(mut out, c) }
     }
     out
+}
+
+/// Decoded delimited text into a book: one sheet, fields split at the separator and newline
+/// unless a quote has opened a quoted field.
+fn read_cells(mut b: book.Book, text: [u8], sep: u8) {
+    let r: u64 = 0
+    let c: u64 = 0
+    let from: u64 = 0
+    let quoted = false
+    let prev: u8 = 10
+    for i in 0..text.len() + 1 {
+        let x = if i < text.len() { text[i] } else { 10 }
+        if x == 34 {
+            // A quote opens only at a field start, like the on-disk path; mid-field it is text.
+            if quoted { quoted = false }
+            else if prev == 10 || prev == sep || prev == 34 { quoted = true }
+        }
+        prev = x
+        if i < text.len() && (quoted || (x != sep && x != 10)) { continue }
+        let e = if x == 10 && i > from && text[i - 1] == 13 { i - 1 } else { i }
+        let v = book.field(text[from..e])
+        let raw = b.pack(v)
+        b.sheets[0].load(r, c, raw, 0)
+        c += 1
+        from = i + 1
+        if x == 10 { r += 1; c = 0; if from >= text.len() { break } }
+    }
 }
 
 pub fn open(path: str) -> book.Book needs { os.C, std.sys.Fs } fails { xlsx.Broken } {
@@ -65,27 +106,11 @@ pub fn open(path: str) -> book.Book needs { os.C, std.sys.Fs } fails { xlsx.Brok
         return b
     }
     if h.len >= 2 && h[0] == 9 && (h[1] == 8 || h[1] == 0 || h[1] == 2 || h[1] == 4) { return xls.read(whole(fd, size))? }
-    if kind == "json" || kind == "jsonl" || kind == "ndjson" { return json.read(whole(fd, size))? }
+    if kind == "json" || kind == "jsonl" || kind == "ndjson" { json_guard(size, path)?; return json.read(whole(fd, size))? }
     let b = book.fresh()
     if h.len >= 2 && ((h[0] == 0xff && h[1] == 0xfe) || (h[0] == 0xfe && h[1] == 0xff)) {
         let text = utf16(whole(fd, size))
-        let sep = csv.sniff(text)
-        let r: u64 = 0
-        let c: u64 = 0
-        let from: u64 = 0
-        let quoted = false
-        for i in 0..text.len() + 1 {
-            let x = if i < text.len() { text[i] } else { 10 }
-            if x == 34 { quoted = !quoted }
-            if i < text.len() && (quoted || (x != sep && x != 10)) { continue }
-            let e = if x == 10 && i > from && text[i - 1] == 13 { i - 1 } else { i }
-            let v = book.field(text[from..e])
-            let raw = b.pack(v)
-            b.sheets[0].load(r, c, raw, 0)
-            c += 1
-            from = i + 1
-            if x == 10 { r += 1; c = 0; if from >= text.len() { break } }
-        }
+        read_cells(mut b, text, csv.sniff(text))
         return b
     }
     b.sheets[0].file.push(csv.File.open(fd, size, if kind == "tsv" || kind == "tab" { 9 } else { 0 }))
@@ -156,7 +181,10 @@ fn write_text(mut b: book.Book, sh: u64, sep: u8, fd: i32) -> bool needs { os.C 
 pub fn save(mut b: book.Book, path0: str) needs { os.C, std.sys.Fs } fails { xlsx.Broken } {
     let kind = ext(path0)
     let sep: u8 = if kind == "csv" { 44 } else if kind == "tsv" || kind == "tab" || kind == "txt" { 9 } else { 0 }
-    if sep == 0 && kind != "xlsx" { fail xlsx.Broken { why: "Save as .xlsx, .csv or .tsv; .$kind files can only be opened." } }
+    if sep == 0 && kind != "xlsx" {
+        let tail = if kind.len() > 0 { "; .$kind files can only be opened." } else { "." }
+        fail xlsx.Broken { why: "Save as .xlsx, .csv or .tsv$tail" }
+    }
     let own = b.sheets[b.active].file
     if own.len() > 0 && (kind == "txt" || (kind == "csv" && own[0].sep != 9)) { sep = own[0].sep }
     let path = std.sys.Fs.resolve(path0) catch { _ => path0.clone() }
@@ -173,5 +201,127 @@ pub fn save(mut b: book.Book, path0: str) needs { os.C, std.sys.Fs } fails { xls
         std.sys.Fs.remove(part) catch { _ => () }
         fail xlsx.Broken { why: "The disk is full or not writable. The old file is unchanged." }
     }
-    std.sys.Fs.rename(part, path) catch { _ => { fail xlsx.Broken { why: "Cannot replace ${leaf(path)}." } } }
+    std.sys.Fs.rename(part, path) catch { _ => { std.sys.Fs.remove(part) catch { _ => () }; fail xlsx.Broken { why: "Cannot replace ${leaf(path)}." } } }
+}
+
+test "saving names the kind it wants, and drops the clause when there is none" {
+    provide { std.Unsafe, os.C, std.sys.SystemFs } {
+        let b = book.fresh()
+        let got: str = ""
+        try { save(mut b, "out")? } catch { xlsx.Broken { why } => got = why }
+        assert got == "Save as .xlsx, .csv or .tsv."
+        let b2 = book.fresh()
+        let got2: str = ""
+        try { save(mut b2, "out.bin")? } catch { xlsx.Broken { why } => got2 = why }
+        assert got2 == "Save as .xlsx, .csv or .tsv; .bin files can only be opened."
+    }
+}
+
+test "a failed rename leaves no .part behind" {
+    provide { std.Unsafe, os.C, std.sys.SystemFs } {
+        let dir = "/tmp/bloodsheet-issue21"
+        std.sys.Fs.remove_tree(dir) catch { _ => () }
+        std.sys.Fs.make_dir_all("${dir}/out.csv") catch { _ => () }
+        let b = book.fresh()
+        let got: str = ""
+        try { save(mut b, "${dir}/out.csv")? } catch { xlsx.Broken { why } => got = why }
+        assert got == "Cannot replace out.csv."
+        assert !(std.sys.Fs.exists("${dir}/out.csv.part") ?? false)
+        std.sys.Fs.remove_tree(dir) catch { _ => () }
+    }
+}
+
+/// The text of every filled cell of sheet 0, row by row.
+fn texts(mut b: book.Book) -> Vec<str> needs { os.C } {
+    let out: Vec<str> = []
+    for r in 0..b.sheets[0].rows() { for c in 0..b.sheets[0].width() {
+        if b.sheets[0].at(r, c) == cell.EMPTY { continue }
+        let v = b.value(0, r, c)
+        if v is .Str(s) { out.push(s.clone()) } else if v is .Num(x) { out.push(numfmt.exact(x)) }
+    } }
+    out
+}
+
+fn to_u16le(s: [u8]) -> Vec<u8> {
+    let d: Vec<u8> = [0xff, 0xfe]
+    for c in s { d.push(c); d.push(0) }
+    d
+}
+
+test "utf-16 quotes open only at a field start, like the utf-8 path" {
+    let a = book.fresh()
+    read_cells(mut a, utf16(to_u16le(b"a\"b,c:d\n1,2\n")), 44)
+    let q = book.fresh()
+    read_cells(mut q, utf16(to_u16le(b"\"a,b\",c\n")), 44)
+    let n = book.fresh()
+    read_cells(mut n, utf16(to_u16le(b"x\r\n\"y\nz\",1\r\n")), 44)
+    provide { os.C } {
+        assert texts(mut a) == ["a\"b", "c:d", "1", "2"]
+        assert texts(mut q) == ["a,b", "c"]
+        assert texts(mut n) == ["x", "y\nz", "1"]
+    }
+}
+
+/// utf16 decoded to text the way open() ends up showing it.
+fn u16(d: [u8]) -> str { std.text.from_utf8_lossy(utf16(d)) }
+
+test "extensions, leaves and UTF-16 decode" {
+    assert ext("a/b.XLSX") == "xlsx"
+    assert ext("data.csv") == "csv"
+    assert ext("noext") == ""
+    assert ext("trailing/") == ""
+    assert ext(".") == ""
+    assert leaf("x/y/z.ods") == "z.ods"
+    assert leaf("plain.txt") == "plain.txt"
+    let le: [u8] = [0xff, 0xfe, 0x68, 0x00, 0x69, 0x00]
+    assert u16(le) == "hi"
+    let be: [u8] = [0xfe, 0xff, 0x00, 0x68, 0x00, 0x69]
+    assert u16(be) == "hi"
+    let pair: [u8] = [0xff, 0xfe, 0x41, 0x00, 0x3d, 0xd8, 0x00, 0xde, 0x00]
+    assert u16(pair) == "A😀"
+    let acc: [u8] = [0xff, 0xfe, 0xe9, 0x00, 0x20, 0x00]
+    assert u16(acc) == "é "
+}
+
+
+
+test "a csv opens, saves and reopens with its cells" {
+    provide { std.Unsafe, os.C, std.sys.SystemFs } {
+        let p = "/tmp/bloodsheet-issue25-roundtrip.csv"
+        std.sys.Fs.write(p, std.bytes.of_str("name,value\nalpha,42\n\"q,uo\",3.5\n"))?
+        let b = files.open(p)?
+        assert b.sheets[0].name == "bloodsheet-issue25-roundtrip"
+        assert b.show(0, 0, 0).text == "name"
+        assert b.show(0, 1, 0).text == "alpha"
+        assert b.show(0, 1, 1).text == "42"
+        assert b.show(0, 2, 0).text == "q,uo"
+        assert b.show(0, 2, 1).text == "3.5"
+        files.save(mut b, p)?
+        let again = files.open(p)?
+        assert again.show(0, 0, 0).text == "name"
+        assert again.show(0, 1, 1).text == "42"
+        assert again.show(0, 2, 0).text == "q,uo"
+        std.sys.Fs.remove(p)?
+    }
+}
+
+test "a book saves as xlsx and reopens with every sheet" {
+    provide { std.Unsafe, os.C, std.sys.SystemFs } {
+        let p = "/tmp/bloodsheet-issue25-book.xlsx"
+        let b = book.fresh()
+        b.sheets.push(book.Sheet { name: "Second" })
+        b.begin(0, book.Area { r0: 0, c0: 0, r1: 0, c1: 1 })
+        b.enter(0, 0, 0, "one")
+        b.enter(0, 0, 1, "7")
+        b.finish()
+        b.begin(1, book.Area { r0: 0, c0: 0, r1: 0, c1: 0 })
+        b.enter(1, 0, 0, "two")
+        b.finish()
+        files.save(mut b, p)?
+        let g = files.open(p)?
+        assert g.sheets.len() == 2
+        assert g.show(0, 0, 0).text == "one" && g.show(0, 0, 1).text == "7"
+        assert g.show(1, 0, 0).text == "two"
+        std.sys.Fs.remove(p)?
+    }
 }

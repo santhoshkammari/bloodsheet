@@ -19,10 +19,15 @@ pub enum Event {
 }
 
 /// Atoms interned at start, in the order they are asked for.
-const NAMES: [str; 13] = [
+const NAMES: [str; 14] = [
     "WM_PROTOCOLS", "WM_DELETE_WINDOW", "_NET_WM_NAME", "UTF8_STRING", "CLIPBOARD", "TARGETS", "INCR"
     "BLOODSHEET_PASTE", "_NET_WM_ICON", "WM_CLASS", "_NET_WM_PID", "text/plain;charset=utf-8", "_NET_WM_STATE"
+    "WM_HINTS"
 ]
+
+/// The WM_HINTS value, the XWMHints layout in nine words: flags = InputHint|StateHint,
+/// input true, initial state NormalState, and nothing else set.
+const HINTS: [u32; 9] = [3, 1, 1, 0, 0, 0, 0, 0, 0]
 
 pub struct Window {
     fd: i32
@@ -36,7 +41,7 @@ pub struct Window {
     depth: u8
     pub screen_w: i64
     pub screen_h: i64
-    max_req: u64
+    pub max_req: u64
     per_code: u64 = 0
     min_code: u8
     max_code: u8
@@ -61,6 +66,7 @@ pub struct Window {
     cursor: u8 = 0
     cursors: Vec<u32> = []
     stamp: u32 = 0
+    dead: u32 = 0
 }
 
 @inline fn u16_le(b: [u8], at: u64) -> u16 { b[at].to_u16() | (b[at + 1].to_u16() << 8) }
@@ -259,6 +265,13 @@ fn Window.start(mut x: Window, title: str) needs { os.C } fails { NoDisplay } {
     x.property(win, x.atoms[9], 31, 8, "bloodsheet\0Bloodsheet\0")
     // Window icon: _NET_WM_ICON, CARDINAL (6), 32-bit ARGB images from wmicon.DATA.
     x.property(win, x.atoms[8], 6, 32, wmicon.DATA[0..wmicon.DATA.len])
+    // _NET_WM_PID: which process owns the window, one CARDINAL (6). WM_HINTS: takes input, starts normal.
+    x.req(18, 0, 28)
+    x.words([win, x.atoms[10], 6, 32, 1])
+    x.out.push_u32_le(os.C.getpid().to_u32())
+    x.req(18, 0, 60)
+    x.words([win, x.atoms[13], x.atoms[13], 32, 9])
+    for w in HINTS { x.out.push_u32_le(w) }
     x.req(18, 0, 28)
     x.words([win, x.atoms[0], 4, 32, 1, x.atoms[1]])
     x.req(55, 0, 16)
@@ -284,6 +297,23 @@ pub fn Window.title(mut x: Window, s: str) {
     let win = x.base + WIN
     x.property(win, 39, 31, 8, s)
     x.property(win, x.atoms[2], x.atoms[3], 8, s)
+}
+
+/// Holds the pointer while a drag runs: events keep coming when the mouse leaves the
+/// window, and confine keeps their coordinates inside, so a release outside lands on
+/// the last in-window point instead of being lost or finalized on re-entry.
+pub fn Window.grab(mut x: Window) {
+    let win = x.base + WIN
+    x.req(26, 0, 24)
+    // Press, release and motion, both modes asynchronous: the keyboard keeps working
+    // while the pointer is held, focus untouched.
+    x.words([win, 0x0101104c, win, 0, 0])
+}
+
+/// Lets the pointer go when the drag ends.
+pub fn Window.ungrab(mut x: Window) {
+    x.req(27, 0, 8)
+    x.words([0])
 }
 
 /// Pointer shapes from the X cursor font: 0 arrow, 1 cross, 2 column resize, 3 text, 4 hand, 5 row resize.
@@ -431,7 +461,7 @@ fn mods_of(state: u16) -> Mods { Mods { shift: state & 1 != 0, ctrl: state & 4 !
 
 fn is_alpha_sym(s: u32) -> bool { (s >= 0x61 && s <= 0x7a) || (s >= 0xe0 && s <= 0xfe && s != 0xf7) }
 
-fn Window.key(x: Window, code: u8, state: u16) -> (u32, u32) {
+fn Window.key(mut x: Window, code: u8, state: u16) -> (u32, u32) {
     if x.per_code == 0 || code < x.min_code { return (0, 0) }
     let row = (code - x.min_code).to_u64() * x.per_code
     let shift = state & 1 != 0
@@ -443,11 +473,9 @@ fn Window.key(x: Window, code: u8, state: u16) -> (u32, u32) {
     let pad = hi >= 0xff80 && hi <= 0xffbd
     let up = if pad { (state & 0x10 != 0) != shift } else { shift != (state & 2 != 0 && is_alpha_sym(lo)) }
     let sym = if up && hi != 0 { hi } else { lo }
-    let ch: u32 = if (sym >= 0x20 && sym <= 0x7e) || (sym >= 0xa0 && sym <= 0xff) { sym }
-        else if sym & 0xff000000 == 0x01000000 { sym & 0xffffff }
-        else if sym >= 0xffaa && sym <= 0xffb9 { sym - 0xff80 }
-        else if sym == 0x20ac { 0x20ac }
-        else { 0 }
+    let (nd, ch, pre) = ksym.step(x.dead, sym)
+    x.dead = nd
+    if pre != 0 { x.events.push_back(.Key { sym: pre, ch: pre, mods: mods_of(state) }) }
     (sym, ch)
 }
 
@@ -463,7 +491,11 @@ fn Window.take(mut x: Window, p: [u8]) {
         } else if x.incr || u32_le(p, 8) != 0 {
             let kind_atom = u32_le(p, 8)
             let n = u32_le(p, 16).to_u64() * (p[1] / 8).to_u64()
-            if kind_atom == x.atoms[6] { x.incr = true }
+            // An empty write typed INCR starts or ends the transfer; chunks typed
+            // INCR are kept like chunks typed with the target (issue #27).
+            if kind_atom == x.atoms[6] && n == 0 {
+                if x.incr { x.incr = false; x.pasted() } else { x.incr = true }
+            }
             else if x.incr && n == 0 { x.incr = false; x.pasted() }
             else {
                 x.incoming.push_bytes(p[32..32 + n])
@@ -575,4 +607,163 @@ test "read_in names a closed socket EOF and an empty non-blocking socket retry" 
         // The peer is gone: a real end of file.
         assert os.read_in(mine, mut b.slice_mut(0, 4)) is os.Step.Eof
     }
+}
+
+test "the window tells the WM its pid and input hints" {
+    let pid = false
+    let hints = false
+    for n in NAMES {
+        if n == "_NET_WM_PID" { pid = true }
+        if n == "WM_HINTS" { hints = true }
+    }
+    assert pid && hints
+    assert HINTS.len() == 9
+    assert HINTS[0] == 3 && HINTS[1] == 1 && HINTS[2] == 1
+    for w in HINTS[3..9] { assert w == 0 }
+}
+
+test "INCR clipboard: chunks typed INCR are kept, an empty INCR write ends it, the re-read gate reads one state byte" {
+    let win = Window { fd: 3, base: 0x200000, root: 0x197, visual: 0x21, depth: 24, screen_w: 800, screen_h: 600, max_req: 65536, min_code: 8, max_code: 255, w: 200, h: 200 }
+    for i in 100..113u32 { win.atoms.push(i) }
+    let incr_atom = win.atoms[6]
+    let target_atom = win.atoms[3]
+    let paste_atom = win.atoms[7]
+    // The owner starts INCR: an empty write typed INCR.
+    let p: Vec<u8> = []
+    p.push(1)
+    p.push(8)
+    p.push_u16_le(7)
+    p.push_u32_le(0)
+    p.push_u32_le(incr_atom)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    win.take(p)
+    assert win.incr && win.events.len() == 0
+    // A chunk typed INCR (xclip types with the target; a lazy owner keeps INCR): keep it.
+    p.clear()
+    p.push(1)
+    p.push(8)
+    p.push_u16_le(7)
+    p.push_u32_le(0)
+    p.push_u32_le(incr_atom)
+    p.push_u32_le(0)
+    p.push_u32_le(2)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_str("hi")
+    win.take(p)
+    assert win.incr && win.incoming.len() == 2 && win.events.len() == 0
+    // A chunk typed with the target arrives too.
+    p.clear()
+    p.push(1)
+    p.push(8)
+    p.push_u16_le(7)
+    p.push_u32_le(0)
+    p.push_u32_le(target_atom)
+    p.push_u32_le(0)
+    p.push_u32_le(2)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_str("!!")
+    win.take(p)
+    assert win.incr && win.incoming.len() == 4 && win.events.len() == 0
+    // The final empty write ends the transfer, whatever atom types it.
+    p.clear()
+    p.push(1)
+    p.push(8)
+    p.push_u16_le(7)
+    p.push_u32_le(0)
+    p.push_u32_le(incr_atom)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    win.take(p)
+    assert !win.incr && win.events.len() == 1
+    let ev = win.events.pop_front() ?? Event.Expose
+    let got: str = ""
+    match ev {
+        .Paste { text } => { got = text }
+        _ => {}
+    }
+    assert got == "hi!!"
+    // Second transfer, finished by an empty write typed with the target.
+    p.clear()
+    p.push(1)
+    p.push(8)
+    p.push_u16_le(7)
+    p.push_u32_le(0)
+    p.push_u32_le(incr_atom)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    win.take(p)
+    assert win.incr
+    p.clear()
+    p.push(1)
+    p.push(8)
+    p.push_u16_le(7)
+    p.push_u32_le(0)
+    p.push_u32_le(target_atom)
+    p.push_u32_le(0)
+    p.push_u32_le(1)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_str("x")
+    win.take(p)
+    p.clear()
+    p.push(1)
+    p.push(8)
+    p.push_u16_le(7)
+    p.push_u32_le(0)
+    p.push_u32_le(target_atom)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    win.take(p)
+    assert !win.incr && win.events.len() == 1
+    // The re-read gate on PropertyNotify: only the state byte counts.
+    win.incr = true
+    win.out.clear()
+    let q: Vec<u8> = []
+    q.push(28)
+    q.push(0)
+    q.push_u16_le(9)
+    q.push_u32_le(win.base + WIN)
+    q.push_u32_le(paste_atom)
+    q.push_u32_le(0)
+    q.push_u32_le(0)
+    q.push_u32_le(0)
+    q.push_u32_le(0)
+    q.push_u32_le(0)
+    // Junk in the unused bytes after the state must not matter: only p[16] is read.
+    q[17] = 255
+    q[18] = 255
+    q[19] = 255
+    win.take(q)
+    assert win.out.len() > 0
+    win.out.clear()
+    q[16] = 1
+    win.take(q)
+    assert win.out.len() == 0
+    win.incr = true
+    win.out.clear()
+    q[8] = target_atom.to_u8()
+    q[9] = (target_atom >> 8).to_u8()
+    q[10] = (target_atom >> 16).to_u8()
+    q[11] = (target_atom >> 24).to_u8()
+    q[16] = 0
+    win.take(q)
+    assert win.out.len() == 0
 }

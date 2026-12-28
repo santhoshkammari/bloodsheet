@@ -1,5 +1,5 @@
 """Uses the app like a person and checks the files it saves. Usage: ui.py BINARY [SHOTS_DIR]"""
-import csv, os, sys, tempfile, time, traceback
+import csv, os, re, sys, tempfile, time, traceback
 from concurrent.futures import ProcessPoolExecutor
 import openpyxl
 from drive import App
@@ -77,6 +77,21 @@ def clipboard(a, t):
     w = save_as(a, t + "/clip.xlsx").active
     same([w["D1"].value, w["E3"].value, w["D8"].value, w["E8"].value, w["A5"].value], ["Name", 1.5, "Date", 2, None]); same([w["G1"].value, w["H1"].value, w["G2"].value, w["H2"].value], ["x", 1234, "y", 5])
 
+def grab(a, t):
+    # A drag holds the pointer grab: while held, the pointer is confined to the window;
+    # the release lets it go. Shrunk to 500px so the pointer can leave the window
+    # (staying inside the 700px screen, which is all the default Xvfb gives us).
+    wid = os.popen(f"DISPLAY={a.d} xdotool search --name Bloodsheet 2>/dev/null").read().split("\n")[0]
+    os.system(f"DISPLAY={a.d} xdotool windowsize {wid} 1366 500"); time.sleep(.4)
+    table(a)
+    a.do("mousemove", 108, 170); a.do("mousedown", 1); a.do("mousemove", 155, 210)
+    a.do("mousemove", 155, 650)   # below the 500px window, still on the 700px screen
+    held = int(os.popen(f"DISPLAY={a.d} xdotool getmouselocation 2>/dev/null").read().split("y:")[1].split(" ")[0])
+    a.do("mouseup", 1); a.do("mousemove", 155, 650)
+    free = int(os.popen(f"DISPLAY={a.d} xdotool getmouselocation 2>/dev/null").read().split("y:")[1].split(" ")[0])
+    a.shot(f"{SHOTS}/grab.png")
+    same(held < 500, True); same(free, 650)
+
 def finding(a, t):
     table(a); a.goto("A1"); a.key("ctrl+f"); a.type("p"); a.key("Return"); a.shot(f"{SHOTS}/find.png"); a.key("Return"); a.key("Escape")
     a.key("ctrl+h"); a.key("ctrl+a"); a.type("e"); a.key("Tab"); a.type("EE"); a.shot(f"{SHOTS}/replace.png")
@@ -85,6 +100,21 @@ def finding(a, t):
     a.key("ctrl+o"); time.sleep(.1); a.shot(f"{SHOTS}/open.png"); a.shot(f"{SHOTS}/dirty.png"); a.key("Escape")
     a.click(166, 79, 1); a.key("Escape"); a.click(60, 300, 3); a.shot(f"{SHOTS}/cellmenu.png"); a.key("Escape"); a.click(100, 132, 3); a.shot(f"{SHOTS}/colmenu.png"); a.key("Escape")
     s = save_as(a, t + "/find.csv"); a.shot(f"{SHOTS}/csvsaved.png"); same(s.replace("\r", "").strip().split("\n")[1], "Pear,3")
+
+
+def intl(a, t):
+    # us-intl dead keys and legacy Latin Extended keysyms, as they arrive on the wire.
+    os.system(f"DISPLAY={a.d} setxkbmap -layout us -variant intl")
+    dump = t + "/map.xkb"
+    os.system(f"DISPLAY={a.d} xkbcomp {a.d} - > {dump} 2>/dev/null")
+    patched, n = re.subn(r"key <FK13> \{[^}]*\};", "key <FK13> { [ scaron, scaron ] };", open(dump).read())
+    assert n == 1, "could not patch the keymap"
+    open(dump, "w").write(patched)
+    os.system(f"DISPLAY={a.d} xkbcomp {dump} {a.d} 2>/dev/null")
+    a.goto("A1"); a.key("dead_acute"); a.type("a"); a.key("Return")   # ' a composes to á
+    a.goto("A2"); a.key("scaron"); a.key("Return")                    # the legacy keysym 0x01b9 types š
+    w = save_as(a, t + "/intl.xlsx").active
+    same([w["A1"].value, w["A2"].value], ["á", "š"])
 
 
 def run(job):
@@ -100,6 +130,6 @@ def run(job):
     return f.__name__, ok, why
 
 if __name__ == "__main__":
-    with ProcessPoolExecutor(6) as ex: res = list(ex.map(run, enumerate([typing, looks, structure, sorting, clipboard, finding])))
+    with ProcessPoolExecutor(6) as ex: res = list(ex.map(run, enumerate([typing, looks, structure, sorting, clipboard, grab, finding, intl])))
     for n, ok, why in res: print("ok  " if ok else "FAIL", n, why)
     sys.exit(not all(r[1] for r in res))

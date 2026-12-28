@@ -11,6 +11,7 @@ pub extern service C {
     fn poll(@ptr mut fds: [u8], n: u64, ms: i32) -> i32 = "poll"
     fn socketpair(domain: i32, kind: i32, proto: i32, mut fds: [i32]) -> i32 = "socketpair"
     fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32 = "fcntl"
+    fn getpid() -> i32 = "getpid"
     fn open(path: std.ffi.CStr, flags: i32) -> i32 = "open"
     fn creat(path: std.ffi.CStr, mode: u32) -> i32 = "creat"
     fn fsync(fd: i32) -> i32 = "fsync"
