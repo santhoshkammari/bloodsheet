@@ -73,8 +73,8 @@ pub fn App.run(mut a: App, act: Act) needs { os.C, std.sys.Fs } {
             }
         }
         .ToSheet => if a.can_point() { a.shut(); a.pointing = false; if act.n != sh { a.b.active = act.n; a.top = 0; a.left = 0; a.layout() }; return }
-        .FilterItem => { a.values[act.n].1 = !a.values[act.n].1; return }
-        .FilterAll => { let all = true; for v in a.values { if !v.1 { all = false } }; for i in 0..a.values.len() { a.values[i].1 = !all }; return }
+        .FilterItem => { a.values[act.n].2 = !a.values[act.n].2; return }
+        .FilterAll => { let all = true; for v in a.values { if !v.2 { all = false } }; for i in 0..a.values.len() { a.values[i].2 = !all }; return }
         .Case => { a.match_case = !a.match_case; return }
         .Whole => { a.whole = !a.whole; return }
         .Expand => { a.dlg_swap = !a.dlg_swap; return }
@@ -517,6 +517,18 @@ fn App.filter(mut a: App, clear: bool) needs { os.C, std.sys.Fs } {
     a.reveal(a.r, a.c)
 }
 
+/// A filter key: the stored value in canonical form, not the display text, so
+/// values that render alike (0.30000000000000004 and 0.3) stay separate entries.
+fn filter_key(v: cell.Val) -> str {
+    match v {
+        .Num(x) => numfmt.exact(x),
+        .Str(s) => if s.len == 0 { "" } else { std.text.lower(s) },
+        .Bool(t) => if t { "true" } else { "false" },
+        .Err(e) => std.text.lower(cell.ERRORS[e]),
+        .Empty => ""
+    }
+}
+
 /// Opens a column's filter list with its different values.
 fn App.list_values(mut a: App, col: u64) needs { os.C, std.sys.Fs } {
     let sh = a.b.active
@@ -527,28 +539,29 @@ fn App.list_values(mut a: App, col: u64) needs { os.C, std.sys.Fs } {
     let mine: u64 = 0xffffffff
     for i in 0..a.b.sheets[sh].shape.rules.len() { if a.b.sheets[sh].shape.rules[i].col == pc { mine = i } }
     let seen: Map<str, u8> = Map.new()
-    let nums: Vec<(f64, str)> = []
+    let nums: Vec<(f64, str, str)> = []
     let texts: Vec<(str, str)> = []
     let blank = false
     for r in f.r0 + 1..last + 1 {
         let t = a.b.show(sh, r, col).text
         if t.len == 0 { blank = true; continue }
-        let low = std.text.lower(t)
-        if seen.contains(low) { continue }
+        let v = a.b.value(sh, r, col)
+        let key = filter_key(v)
+        if seen.contains(key) { continue }
         if seen.len() >= 200000 { a.say("Only the first 200,000 different values are listed."); break }
-        if a.b.value(sh, r, col) is .Num(x) { nums.push((x, t)) } else { texts.push((low.clone(), t)) }
-        seen.insert(move low, 1)
+        if v is .Num(x) { nums.push((x, key.clone(), t)) } else { texts.push((key.clone(), t)) }
+        seen.insert(move key, 1)
     }
     nums.sort_by { x, y => calc.order(x.0, y.0) }
     texts.sort_by { x, y => x.0.cmp(y.0) }
-    let all: Vec<str> = []
-    for x in nums { all.push(x.1.clone()) }
-    for x in texts { all.push(x.1.clone()) }
-    if blank { all.push("") }
+    let all: Vec<(str, str)> = []
+    for x in nums { all.push((x.1.clone(), x.2.clone())) }
+    for x in texts { all.push((x.0.clone(), x.1.clone())) }
+    if blank { all.push(("", "")) }
     a.values.clear()
-    for t in all {
-        let on = mine == 0xffffffff || !a.b.sheets[sh].shape.rules[mine].out.contains(std.text.lower(t))
-        a.values.push((t.clone(), on))
+    for e in all {
+        let on = mine == 0xffffffff || !a.b.sheets[sh].shape.rules[mine].out.contains(e.0)
+        a.values.push((e.0.clone(), e.1.clone(), on))
     }
     a.open_pop(.FilterMenu, a.under_x, a.under_y)
     a.pop.n = col
@@ -567,7 +580,7 @@ fn App.filter_run(mut a: App, act: Act) needs { os.C, std.sys.Fs } {
     let pc = a.b.sheets[sh].col(col)
     let out: Map<str, u8> = Map.new()
     let left: u64 = 0
-    if act.c == .FilterOk { for v in a.values { if v.1 { left += 1 } else { out.insert(std.text.lower(v.0), 1) } } }
+    if act.c == .FilterOk { for v in a.values { if v.2 { left += 1 } else { out.insert(v.0.clone(), 1) } } }
     if act.c == .FilterOk && left == 0 { a.say("Tick at least one value."); return }
     a.b.begin(sh, a.sel)
     a.b.keep_shape(sh)
@@ -598,9 +611,27 @@ fn App.hide_by_rules(mut a: App) needs { os.C } {
     for r in f.r0 + 1..std.num.min(f.r1 + 1, a.b.sheets[sh].rows()) {
         for i in 0..cols.len() {
             if cols[i] == 0xffffffff { continue }
-            let t = std.text.lower(a.b.show(sh, r, cols[i]).text)
+            let t = filter_key(a.b.value(sh, r, cols[i]))
             if a.b.sheets[sh].shape.rules[i].out.contains(t) { gone.push(r); break }
         }
     }
     a.b.sheets[sh].hide_rows(gone)
+}
+
+test "filter lists and hides stored values, not display text" {
+    provide { std.Unsafe, os.C, std.sys.MemFs } {
+        let a = App.new(Pen { c: gfx.Canvas.new(1366, 700) }, book.fresh())
+        assert a.b.enter(0, 0, 0, "v")
+        assert a.b.enter(0, 1, 0, "0.30000000000000004")
+        assert a.b.enter(0, 2, 0, "0.3")
+        a.b.sheets[0].shape.filter = .Some(book.Area { r0: 0, c0: 0, r1: 2, c1: 0 })
+        a.list_values(0)
+        assert a.values.len() == 2
+        assert a.values[0].0 != a.values[1].0
+        assert a.values[0].1 == "0.3" && a.values[1].1 == "0.3"
+        a.values[0].2 = false
+        a.filter_run(Act { c: .FilterOk })
+        let shown = a.b.sheets[0].shape.shown ?? []
+        assert shown.len() == 2 && shown.contains(0u32) && shown.contains(1u32) && !shown.contains(2u32)
+    }
 }

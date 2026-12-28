@@ -53,7 +53,7 @@ pub fn Area.has(a: Area, r: u64, c: u64) -> bool { r >= a.r0 && r <= a.r1 && c >
 pub fn Area.meets(a: Area, b: Area) -> bool { a.r0 <= b.r1 && b.r0 <= a.r1 && a.c0 <= b.c1 && b.c0 <= a.c1 }
 pub fn Area.one(a: Area) -> bool { a.r0 == a.r1 && a.c0 == a.c1 }
 
-/// One filtered column, by stored index, and the texts it hides in lower case.
+/// One filtered column, by stored index, and the value keys it hides (see ui.filter_key).
 pub struct Rule { col: u64, out: Map<str, u8> }
 
 /// Everything about a sheet that is not a cell; undo swaps it whole.

@@ -115,7 +115,8 @@ pub struct App {
     hunt: Option<Hunt> = .None
     match_case: bool = false
     whole: bool = false
-    values: Vec<(str, bool)> = []
+    /// Filter list entries: (stored-value key, display label, ticked)
+    values: Vec<(str, str, bool)> = []
     last_fill: u32 = 0xffff00
     last_color: u32 = 0xff0000
     last_border: u64 = 1
