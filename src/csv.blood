@@ -325,6 +325,51 @@ fn rows_of(text: [u8]) -> u64 {
     f.rows
 }
 
+test "sniff picks the separator and unquote undoes the quoting" {
+    assert sniff(b"a;b\nc;d\n") == 59
+    assert sniff(b"a\tb\n") == 9
+    assert sniff(b"a|b|c") == 124
+    assert sniff(b"") == 44
+    assert sniff(b"no separators here\n") == 44
+    assert sniff(b"\"quoted,;text\"\nx,y\n") == 44
+    assert unquote(b"\"a\"\"b\"") == "a\"b"
+    assert unquote(b"plain") == "plain"
+    assert unquote(b"") == ""
+    assert unquote(b"\"\"") == ""
+    assert unquote(b"\"unclosed") == "unclosed"
+    assert unquote(b"\"line\nbreak\"") == "line\nbreak"
+}
+
+test "every pushed field survives the split that reads it back" (seed: u64) {
+    let pieces: [str; 7] = ["ab", ",", "\t", "\"", "\n", "\r", "é"]
+    let seps: [u8; 2] = [44, 9]
+    for sep in seps {
+        let rng = seed.wrapping_mul(6364136223846793005).wrapping_add(sep.to_u64() * 7919 + 1)
+        let words: Vec<str> = ["", "plain", "a\nb", "q\"z", ",", "\r\n", "é"]
+        for _ in 0..24u64 {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let w: Vec<u8> = []
+            let n = (rng >> 33) % 5
+            for _ in 0..n {
+                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                w.push_str(pieces[(rng >> 33) % 7])
+            }
+            words.push(std.text.from_utf8_slice(w) catch { _ => "?" })
+        }
+        let out: Vec<u8> = []
+        for i in 0..words.len() {
+            if i > 0 && i % 4 == 0 { out.push(10) } else if i > 0 { out.push(sep) }
+            push_field(mut out, words[i], sep)
+        }
+        let k = Block { bytes: out }
+        split(mut k, sep)
+        let b: [u8] = k.bytes
+        let got: Vec<str> = []
+        for f in k.fields { got.push(unquote(b[f.from.to_u64()..f.to.to_u64()])) }
+        assert got == words
+    }
+}
+
 test "the fast row index agrees with the byte by byte one" (seed: u64) {
     let pieces: [str; 8] = ["ab", ",", "\n", ",\"x\ny\"", ",\"\"\"q\"\"\"", "5\" pipe", "0123456789012345678901234567890", ",\"\""]
     let rng = seed

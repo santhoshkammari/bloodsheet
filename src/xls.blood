@@ -204,6 +204,109 @@ pub fn bool_err(v: u8, is_err: u8) -> u64 {
     cell.error(match v { 0 => cell.NULL_, 7 => cell.DIV0, 15 => cell.VALUE, 23 => cell.REF, 29 => cell.NAME, 36 => cell.NUMERR, _ => cell.NA })
 }
 
+/// One BIFF record: kind and length as 16 bit little endian, then the body.
+fn brec(mut out: Vec<u8>, kind: u64, body: [u8]) {
+    out.push((kind & 255).to_u8()); out.push((kind >> 8).to_u8())
+    let n = body.len()
+    out.push((n & 255).to_u8()); out.push((n >> 8).to_u8())
+    out.push_bytes(body)
+}
+
+test "a crafted xls reads its cells" {
+    provide { std.Unsafe, os.C } {
+        let d: Vec<u8> = []
+        brec(mut d, 0x809, [0, 6])
+        // The sheet table and the string table sit in the globals, before the 0x0a end.
+        let at_sheets: u64 = 6 + 13 + 4 + 13 + 4
+        let bound: Vec<u8> = []
+        bound.push((at_sheets & 255).to_u8()); bound.push(((at_sheets >> 8) & 255).to_u8()); bound.push(0); bound.push(0)
+        bound.push(0); bound.push(0); bound.push(1); bound.push(0); bound.push(83)
+        brec(mut d, 0x85, bound.view_of())
+        let sst: Vec<u8> = []
+        sst.push_bytes([0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0])
+        sst.push_bytes(b"hi")
+        brec(mut d, 0xfc, sst.view_of())
+        brec(mut d, 0x0a, [])
+        brec(mut d, 0x809, [0, 6])
+        let label: Vec<u8> = []
+        label.push_bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        brec(mut d, 0xfd, label.view_of())
+        let dbl: Vec<u8> = []
+        dbl.push_bytes([1, 0, 0, 0, 0, 0])
+        dbl.push_bytes([0, 0, 0, 0, 0, 0, 0x04, 0x40])
+        brec(mut d, 0x203, dbl.view_of())
+        let rk: Vec<u8> = []
+        rk.push_bytes([1, 0, 1, 0, 0, 0, 0x1e, 0, 0, 0])
+        brec(mut d, 0x27e, rk.view_of())
+        let formula: Vec<u8> = []
+        formula.push_bytes([2, 0, 0, 0, 0, 0])
+        formula.push_bytes([0, 0, 0, 0, 0, 0, 0x22, 0x40])
+        formula.push_bytes([0, 0])
+        brec(mut d, 0x0006, formula.view_of())
+        let g = xls.read(d.view_of())?
+        assert g.sheets.len() == 1 && g.sheets[0].name == "S"
+        assert g.show(0, 0, 0).text == "hi"
+        assert g.show(0, 1, 0).text == "2.5"
+        assert g.show(0, 1, 1).text == "7"
+        assert g.show(0, 2, 0).text == "9"
+    }
+}
+
+test "crafted xls records are read or refused, never trapped" {
+    provide { std.Unsafe, os.C } {
+        // #4 (unvalidated string indexes and short cell records) is an open bug; the
+        // records below stay off its panic paths until the fix lands.
+        let o: Option<book.Book> = try { .Some(xls.read([])?) } catch { _ => .None }
+        assert o.is_none()
+        let junk: Vec<u8> = []
+        for i in 0..200u64 { junk.push(((i * 37 + 11) & 0xff).to_u8()) }
+        let o: Option<book.Book> = try { .Some(xls.read(junk.view_of())?) } catch { _ => .None }
+        let _ = o
+        let d: Vec<u8> = []
+        brec(mut d, 0x809, [0, 6])
+        let at_sheets: u64 = 6 + 13 + 4 + 14 + 4
+        let bound: Vec<u8> = []
+        bound.push((at_sheets & 255).to_u8()); bound.push(((at_sheets >> 8) & 255).to_u8()); bound.push(0); bound.push(0)
+        bound.push(0); bound.push(0); bound.push(1); bound.push(0); bound.push(87)
+        brec(mut d, 0x85, bound.view_of())
+        // A string table that claims far more strings than it holds.
+        let sst: Vec<u8> = []
+        sst.push_bytes([0, 0, 0, 0, 0xe7, 3, 0, 0, 2, 0, 0])
+        sst.push_bytes(b"hi")
+        brec(mut d, 0xfc, sst.view_of())
+        brec(mut d, 0x0a, [])
+        brec(mut d, 0x809, [0, 6])
+        // Short and odd cell records: every read through b2/b4 is bounds-guarded.
+        brec(mut d, 0xfd, [0, 0, 0, 0, 0, 0, 0xff, 0xff])
+        let dbl: Vec<u8> = []
+        dbl.push_bytes([5, 0, 5, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f])
+        brec(mut d, 0x203, dbl.view_of())
+        brec(mut d, 0x27e, [5, 0, 6, 0, 0, 0])
+        brec(mut d, 0x205, [6, 0, 0, 0, 0, 0, 7, 23])
+        brec(mut d, 0x204, [6, 0, 0, 0, 0, 0, 0, 0])
+        brec(mut d, 0x0006, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff])
+        brec(mut d, 0xbd, [7, 0, 0, 0, 0, 0])
+        brec(mut d, 0xbe, [7, 0, 0, 0, 0, 0])
+        brec(mut d, 0x201, [8, 0, 0, 0, 0, 0])
+        brec(mut d, 0x207, [8, 0, 0, 0])
+        let col: Vec<u8> = []
+        col.push_bytes([0, 0, 3, 0, 0, 0, 0, 0, 0, 0])
+        brec(mut d, 0x7d, col.view_of())
+        let rowinfo: Vec<u8> = []
+        rowinfo.push_bytes([0, 0, 0, 0, 0, 0, 0x10, 0x01, 0, 0, 0, 0, 0x40, 0, 0, 0])
+        brec(mut d, 0x208, rowinfo.view_of())
+        let merges: Vec<u8> = []
+        merges.push_bytes([3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        brec(mut d, 0xe5, merges.view_of())
+        brec(mut d, 0x23e, [0, 0])
+        brec(mut d, 0x1c, [1, 2, 3])
+        brec(mut d, 0x1234, [0, 0, 0, 0])
+        brec(mut d, 0xffff, [])
+        let g = xls.read(d.view_of())?
+        assert g.sheets.len() == 1 && g.sheets[0].name == "W"
+    }
+}
+
 fn trap_brec(mut v: Vec<u8>, kind: u64, body: [u8]) {
     let n = body.len()
     v.push_bytes([(kind & 0xff).to_u8(), (kind >> 8).to_u8(), (n & 0xff).to_u8(), (n >> 8).to_u8()])
