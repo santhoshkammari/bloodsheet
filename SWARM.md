@@ -83,6 +83,17 @@ experiment with repro file, or dead).
 | s11 | Save As rewrites .txt to .xlsx | box.blood:115 | cosmetic | held |
 | s12 | defined names lose localSheetId | xlsx.blood:361,592 | silent-wrong | EXPERIMENT localSheetId dropped; issue #23 |
 
+| k1 | external paste reads wrong property | x11.blood:394 | silent-wrong | EXPERIMENT DEAD: tests/ui.py clipboard scenario passes, xclip paste lands G1/H1 |
+| k2 | INCR chunks typed INCR dropped | x11.blood:462 | silent-wrong(latent) | code-read; issue #27 |
+| k3 | cross-sheet cut wipes undo | clip.blood:115 | silent-wrong | cross-check of e1; issue #16 |
+| k4 | cut loses merges | clip.blood:50 | silent-wrong | cross-check of e2; issue #17 |
+| k5 | paste anchors top-left not active cell | clip.blood:36 | silent-wrong? | held: Excel anchor behaviour not settled |
+| k6 | 16 MB promise vs ~256 KB real cap | clip.blood:24 x11.blood:408 | silent-wrong | code-read; issue #26 |
+| k7 | INCR re-read gate reads 4 bytes | x11.blood:493 | cosmetic(latent) | code-read vs spec; issue #27 |
+| k8 | filtered source desyncs pasted merges | clip.blood:32,69 | silent-wrong(edge) | held: GUI repro needed |
+| k9 | paste_text parses 16 MB before guard | clip.blood:124 | cosmetic(perf) | held |
+| k10 | quoted fields keep CR | clip.blood:130,138 | cosmetic | held |
+
 ## Experiments
 
 | claim | experiment | result |
@@ -103,6 +114,7 @@ experiment with repro file, or dead).
 | c10 | =A1048577 | 0 (Excel #REF!) |
 | c8 | LOOP=LOOP+1, =LOOP*2 | #NAME? (Excel 0+warn) — skipped |
 | v6 | BOM vs clean json | identical — dead |
+| k1 | tests/ui.py full suite (6 scenarios) | ALL PASS incl. external xclip paste |
 
 ## Issues filed
 
@@ -113,4 +125,5 @@ blank · #7 TODAY/NOW stale · #8 ragged CSV data loss · #9 UTF-16 quote swallo
 #14 CORREL sizes · #15 row past limit · #16 cross-sheet cut wipes undo · #17 cut leaves
 merges · #18 xlsx row/col limits · #19 --convert drops sheets · #20 percent round-trip ·
 #21 save/convert message polish · #22 save-past-CSV-end panic · #23 defined-name scope ·
-#24 json/jsonl whole-read · #25 test-coverage gap (readers+calc untested)
+#24 json/jsonl whole-read · #25 test-coverage gap (readers+calc untested) ·
+#26 256KB external-copy cap · #27 INCR spec deviations
