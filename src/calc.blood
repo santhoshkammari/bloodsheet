@@ -7,6 +7,8 @@ const NONE: u32 = 0xffffffff
 const BAD: u32 = 0xfffffffe
 const BUSY: u32 = 0xffffffff
 const QUEUED: u32 = 0xfffffffe
+/// How deep one formula's value walk may nest before it gives up with #NAME?; an 8 MB stack runs out near 9.5k frames.
+const MAXWALK: u32 = 8192
 
 const K_NUM: u8 = 0
 const K_STR: u8 = 1
@@ -341,7 +343,7 @@ pub fn book.Book.add_name(mut b: book.Book, name: str, text: str) -> bool {
 /// The text a defined name stands for, after any rows and columns moved.
 pub fn book.Book.name_text(b: book.Book, i: u64) -> str {
     let root = b.names[i].2
-    if root >= BAD { return b.names[i].1.clone() }
+    if root >= BAD || deep(b, root) { return b.names[i].1.clone() }
     let out = ""
     write(b, root, mut out)
     out
@@ -409,10 +411,29 @@ fn write(b: book.Book, i: u32, mut out: str) {
     }
 }
 
+/// True when the tree runs deeper than the writer may go without the stack running out.
+fn deep(b: book.Book, root: u32) -> bool {
+    let stack: Vec<(u32, u32)> = [(root, 0)]
+    while stack.len() > 0 {
+        let top = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if top.1 > MAXWALK { return true }
+        let n = b.nodes[top.0.to_u64()]
+        if n.k == 6 { stack.push((n.a, top.1 + 1)); stack.push((n.b, top.1 + 1)) }
+        else if n.k == 7 || n.k == 8 || n.k == 12 || n.k == 13 { stack.push((n.a, top.1 + 1)) }
+        else if n.k == 9 {
+            let a = n.a
+            while a != NONE { stack.push((a, top.1 + 1)); a = b.nodes[a.to_u64()].next }
+        }
+    }
+    false
+}
+
 /// The text after the equals sign.
 pub fn book.Book.formula_text(mut b: book.Book, i: u64) -> str {
     let root = ready(mut b, i)
-    if root == BAD { return b.pool.str(b.formulas[i].text.to_u64()) }
+    // Bad or too deep to rewrite: keep the text as it came.
+    if root == BAD || deep(b, root) { return b.pool.str(b.formulas[i].text.to_u64()) }
     let out = ""
     write(b, root, mut out)
     out
@@ -515,7 +536,11 @@ fn step_in(mut b: book.Book, i: u64, r: u64, c: u64) -> u64 needs { os.C } {
 
 fn work(mut b: book.Book, i: u64, r: u64, c: u64) -> u64 needs { os.C } {
     let root = ready(mut b, i)
-    if root == BAD { return b.formulas[i].value }
+    if root == BAD {
+        // An unreadable formula keeps the value the file gave it; with none, it shows #NAME? — never blank.
+        if b.formulas[i].value != cell.EMPTY { return b.formulas[i].value }
+        return cell.error(cell.NAME)
+    }
     b.formulas[i].epoch = BUSY
     let was = b.here
     b.here = Spot { r: r.to_u32(), c: c.to_u32() }
@@ -658,15 +683,37 @@ pub fn eval(mut b: book.Book, i: u32) -> V needs { os.C } {
             let q = b.nodes[n.a.to_u64() + 1]
             .Cells(n.s.to_u64(), book.Area { r0: p.a.to_u64(), c0: p.b.to_u64(), r1: q.a.to_u64(), c1: q.b.to_u64() })
         }
-        6 => { let x = eval(mut b, n.a); let y = eval(mut b, n.b); zip(mut b, n.f, x, y) }
-        7 => { let x = eval(mut b, n.a); zip(mut b, 9, x, .One(.Num(-1.0))) }
-        8 => { let x = eval(mut b, n.a); zip(mut b, 10, x, .One(.Num(100.0))) }
+        6 => {
+            if b.walk >= MAXWALK { return err(cell.NAME) }
+            b.walk += 1
+            let x = eval(mut b, n.a); let y = eval(mut b, n.b)
+            b.walk -= 1
+            zip(mut b, n.f, x, y)
+        }
+        7 => {
+            if b.walk >= MAXWALK { return err(cell.NAME) }
+            b.walk += 1
+            let x = eval(mut b, n.a)
+            b.walk -= 1
+            zip(mut b, 9, x, .One(.Num(-1.0)))
+        }
+        8 => {
+            if b.walk >= MAXWALK { return err(cell.NAME) }
+            b.walk += 1
+            let x = eval(mut b, n.a)
+            b.walk -= 1
+            zip(mut b, 10, x, .One(.Num(100.0)))
+        }
         9 => {
             if n.f == 255 { return err(cell.NAME) }
             let args: Vec<u32> = []
             let a = n.a
             while a != NONE { args.push(a); a = b.nodes[a.to_u64()].next }
-            fns.call(mut b, n.f, args)
+            if b.walk >= MAXWALK { return err(cell.NAME) }
+            b.walk += 1
+            let v = fns.call(mut b, n.f, args)
+            b.walk -= 1
+            v
         }
         11 => {
             if n.a == NONE { return err(cell.NAME) }
@@ -677,8 +724,20 @@ pub fn eval(mut b: book.Book, i: u32) -> V needs { os.C } {
             b.depth -= 1
             v
         }
-        12 => eval(mut b, n.a)
-        13 => eval(mut b, n.a)
+        12 => {
+            if b.walk >= MAXWALK { return err(cell.NAME) }
+            b.walk += 1
+            let v = eval(mut b, n.a)
+            b.walk -= 1
+            v
+        }
+        13 => {
+            if b.walk >= MAXWALK { return err(cell.NAME) }
+            b.walk += 1
+            let v = eval(mut b, n.a)
+            b.walk -= 1
+            v
+        }
         _ => .One(.Empty)
     }
 }

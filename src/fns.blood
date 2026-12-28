@@ -937,6 +937,42 @@ test "TODAY and NOW refresh when the clock moves, with no edit between" {
     }
 }
 
+test "formulas past the guard show #NAME?, never blank" {
+    provide { std.Unsafe, os.C } {
+        let b = book.fresh()
+        // A formula the parser cannot read, with no value from the file, shows an error — it must not vanish.
+        let f = b.load_formula(b.pool.add(b"1+(").to_u32(), 0, 0, 0, cell.EMPTY)
+        b.put(0, 0, 0, cell.calc(f))
+        assert b.show(0, 0, 0).text == "#NAME?"
+        // One with a value the file gave it keeps that value.
+        let g = b.load_formula(b.pool.add(b"1+(").to_u32(), 0, 0, 0, cell.num(42.0))
+        b.put(0, 0, 1, cell.calc(g))
+        assert b.show(0, 0, 1).text == "42"
+        // A chain cut at the reader's string limit parses no better: an error, not blank.
+        let cut: Vec<u8> = []
+        cut.push_bytes(b"1")
+        for i in 0..16382u64 { cut.push_bytes(b"+1") }
+        cut.push_bytes(b"+")
+        let h = b.load_formula(b.pool.add(cut.view_of()).to_u32(), 0, 0, 0, cell.EMPTY)
+        b.put(0, 0, 2, cell.calc(h))
+        assert b.show(0, 0, 2).text == "#NAME?"
+        // Chains inside the guard still compute: 4000 terms show 4000.
+        let s = "1"
+        for i in 0..3999u64 { s = "${s}+1" }
+        b.begin(0, book.Area { r0: 1, c0: 0, r1: 1, c1: 0 })
+        assert b.enter(0, 1, 0, "=$s")
+        b.finish()
+        assert b.show(0, 1, 0).text == "4000"
+        // A chain past the guard errors instead of running the stack out.
+        let t = "1"
+        for i in 0..9999u64 { t = "${t}+1" }
+        b.begin(0, book.Area { r0: 2, c0: 0, r1: 2, c1: 0 })
+        assert b.enter(0, 2, 0, "=$t")
+        b.finish()
+        assert b.show(0, 2, 0).text == "#NAME?"
+    }
+}
+
 test "references follow rows, undo puts them back, long chains work" {
     provide { std.Unsafe, os.C } {
         let b = book.fresh()
