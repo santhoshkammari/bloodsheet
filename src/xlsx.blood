@@ -583,7 +583,13 @@ pub fn area_name(a: book.Area) -> str {
 }
 
 pub fn write(mut b: book.Book) -> Vec<u8> needs { os.C } fails { Broken } {
-    for s in b.sheets { if s.rows() > 1048576 { fail Broken { why: "Excel files hold 1,048,576 rows and ${s.name} has more. Save as CSV instead." } } }
+    for i in 0..b.sheets.len() {
+        // A CSV in place only counted what the last idle scan saw; the limits need the whole file.
+        b.sheets[i].finish_reading()
+        let s = b.sheets[i]
+        if s.rows() > 1048576 { fail Broken { why: "Excel files hold 1,048,576 rows and ${s.name} has more. Save as CSV instead." } }
+        if s.width() > 16384 { fail Broken { why: "Excel files hold 16,384 columns and ${s.name} has more. Save as CSV instead." } }
+    }
     let a = zip.Archive.new()
     let types: Vec<u8> = []
     let wb: Vec<u8> = []
@@ -628,6 +634,48 @@ pub fn write(mut b: book.Book) -> Vec<u8> needs { os.C } fails { Broken } {
     a.put("xl/styles.xml", write_styles(b), .Deflated) catch { _ => { fail bad.clone() } }
     a.put("xl/sharedStrings.xml", sst, .Deflated) catch { _ => { fail bad.clone() } }
     a.to_bytes()
+}
+
+test "a CSV past the Excel row limit is refused before anything is written" {
+    provide { os.C, std.sys.Host } {
+        let path = "/tmp/bloodsheet-issue18-rows.csv"
+        let fd = os.create(path, 0x1a4)
+        assert fd >= 0
+        let body: Vec<u8> = Vec.with_capacity<u8>(1048577)
+        for _ in 0..1048577u64 { body.push(10) }
+        assert os.write_all(fd, body)
+        let _ = os.C.close(fd)
+        let read_fd = os.open_read(path)
+        let b = book.fresh()
+        b.sheets[0].file.push(csv.File.open(read_fd, 1048577, 0))
+        let refused = false
+        try { let out = write(mut b)?; let _ = out.len() } catch { Broken { .. } => { refused = true } }
+        let _ = os.C.close(read_fd)
+        std.sys.Fs.remove(path) catch { _ => () }
+        assert refused
+    }
+}
+
+test "a sheet past the Excel column limit is refused before anything is written" {
+    provide { os.C, std.sys.Host } {
+        let path = "/tmp/bloodsheet-issue18-cols.csv"
+        let fd = os.create(path, 0x1a4)
+        assert fd >= 0
+        let body: Vec<u8> = []
+        body.push_str("x\n")
+        for c in 0..16385u64 { if c > 0 { body.push(44) }; body.push_str("c") }
+        body.push(10)
+        assert os.write_all(fd, body)
+        let _ = os.C.close(fd)
+        let read_fd = os.open_read(path)
+        let b = book.fresh()
+        b.sheets[0].file.push(csv.File.open(read_fd, body.len(), 0))
+        let refused = false
+        try { let out = write(mut b)?; let _ = out.len() } catch { Broken { .. } => { refused = true } }
+        let _ = os.C.close(read_fd)
+        std.sys.Fs.remove(path) catch { _ => () }
+        assert refused
+    }
 }
 
 test "t=d dates read as serials, pre-1900 included" {
