@@ -506,8 +506,12 @@ pub fn call(mut b: book.Book, f: u8, args: Vec<u32>) -> calc.V needs { os.C } {
         }
         94 => {
             if n < 3 { return calc.err(cell.VALUE) }
-            let sep = calc.to_text(one(mut b, args, 0))
-            let skip = arg(mut b, args, 1) != 0.0
+            let sv = one(mut b, args, 0)
+            if sv is .Err(e) { return calc.err(e) }
+            let sep = calc.to_text(sv)
+            let kv = one(mut b, args, 1)
+            if kv is .Err(e) { return calc.err(e) }
+            let skip = match calc.to_num(kv) { .Ok(x) => x != 0.0, .Err(_) => true }
             let s = ""
             let first = true
             for i in 2..n {
@@ -636,6 +640,18 @@ fn truthy(v: cell.Val) -> Result<bool, u8> {
 
 fn simple(mut b: book.Book, f: u8, v: Vec<cell.Val>) -> calc.V {
     let n = v.len()
+    // Excel rejects a call that passes more arguments than the function takes.
+    let most: u64 = match f {
+        71 | 76 | 113 | 114 | 128 => 0
+        36 | 42 | 43 | 44 | 45 | 46 | 47 | 58 | 62 | 66 | 67 | 68 | 70 | 72 | 78 | 79 | 80 | 81 | 82 | 83 | 85 | 86 | 87 | 90 | 91 | 98 | 99 | 100 | 101 | 102 | 109 | 111 | 112 | 117 | 118 | 119 | 120 | 121 | 122 | 126 | 136 | 137 => 1
+        59 | 60 | 61 | 63 | 64 | 65 | 69 | 75 | 77 | 84 | 95 | 96 | 105 | 106 | 107 | 108 | 110 | 123 | 124 | 125 | 127 | 141 => 2
+        73 | 74 | 97 | 115 | 116 | 138 => 3
+        103 | 104 => 4
+        129 | 130 | 131 | 132 => 5
+        135 => 6
+        _ => 255
+    }
+    if n > most { return calc.err(cell.VALUE) }
     // Functions that look at the value itself.
     if f >= 42 && f <= 47 {
         if n == 0 { return calc.err(cell.VALUE) }
@@ -733,7 +749,7 @@ fn simple(mut b: book.Book, f: u8, v: Vec<cell.Val>) -> calc.V {
                 let code = calc.to_text(v[1])
                 match calc.to_num(v[0]) { .Ok(x) => calc.text(numfmt.format(x, code).text.clone()), .Err(_) => calc.text(numfmt.text(s, code)) }
             }
-            109 => if calc.to_num(v[0]) is .Ok(x) { calc.num(x) } else { calc.err(cell.VALUE) }
+            109 => if v[0] is .Num(x) { calc.num(x) } else if calc.parse_number(calc.to_text(v[0])) is .Some(x) { calc.num(x) } else { calc.err(cell.VALUE) }
             110 => if n < 2 { calc.err(cell.VALUE) } else { calc.truth(s == calc.to_text(v[1])) }
             111 => {
                 let c = calc.parse_number(s) ?? 0.0
@@ -889,20 +905,106 @@ test "formulas" {
         let rows: [(str, str, str); 5] = [("north", "10", "1"), ("South", "20", "2"), ("north", "30", "3"), ("east", "40", "4"), ("", "50", "x")]
         for i in 0..5u64 { b.enter(0, i, 0, rows[i].0); b.enter(0, i, 1, rows[i].1); b.enter(0, i, 2, rows[i].2) }
         b.finish()
-        let cases: [(str, str); 58] = [
+        let cases: [(str, str); 61] = [
             ("=1+2*3^2", "19"), ("=-2^2", "4"), ("=(1+2)*3%", "0.09"), ("=\"a\"&1+1", "a2"), ("=1/0", "#DIV/0!"), ("=0.1+0.2=0.3", "FALSE"), ("=SUM(B1:B5)", "150"), ("=SUM(B:B)", "150")
             ("=AVERAGE(B1:B4)", "25"), ("=COUNT(C1:C5)", "4"), ("=COUNTA(A1:A5)", "4"), ("=COUNTBLANK(A1:A5)", "1"), ("=MAX(B1:B5)-MIN(B1:B5)", "40"), ("=MEDIAN(B1:B4)", "25"), ("=STDEV(B1:B5)", "15.8113883"), ("=LARGE(B1:B5,2)", "40")
             ("=SUMIF(A1:A5,\"NORTH\",B1:B5)", "40"), ("=SUMIF(B1:B5,\">20\")", "120"), ("=SUMIFS(B1:B5,A1:A5,\"north\",C1:C5,\">1\")", "30"), ("=COUNTIF(A1:A5,\"*th\")", "3"), ("=COUNTIF(A1:A5,\"<>north\")", "3"), ("=AVERAGEIF(A1:A5,\"north\",B1:B5)", "20")
             ("=VLOOKUP(\"south\",A1:C5,2,FALSE)", "20"), ("=VLOOKUP(\"zz\",A1:C5,2,0)", "#N/A"), ("=INDEX(B1:B5,MATCH(\"east\",A1:A5,0))", "40"), ("=MATCH(35,B1:B5)", "3"), ("=XLOOKUP(\"q\",A1:A5,B1:B5,\"none\")", "none"), ("=IFERROR(1/0,\"bad\")", "bad")
             ("=IF(B1>5,\"yes\",\"no\")", "yes"), ("=AND(TRUE,B1=10)", "TRUE"), ("=SUMPRODUCT((A1:A5=\"north\")*B1:B5)", "40"), ("=SUMPRODUCT(B1:B4,C1:C4)", "300"), ("=ROUND(2.675,2)", "2.68"), ("=ROUND(-1234.5,-2)", "-1200"), ("=MOD(-3,2)", "1"), ("=INT(-1.5)", "-2")
             ("=LEFT(\"héllo\",2)", "hé"), ("=MID(\"abcdef\",2,3)", "bcd"), ("=RIGHT(\"abc\",2)", "bc"), ("=LEN(\"héllo\")", "5"), ("=PROPER(\"john o'neil\")", "John O'Neil"), ("=SUBSTITUTE(\"a-b-c\",\"-\",\"+\",2)", "a-b+c"), ("=SEARCH(\"L?o\",\"hello\")", "3"), ("=TEXT(0.256,\"0.0%\")", "25.6%")
-            ("=TEXTJOIN(\",\",TRUE,A1:A5)", "north,South,north,east"), ("=YEAR(DATE(2024,2,29))", "2024"), ("=DAY(EOMONTH(DATE(2024,1,15),1))", "29"), ("=WEEKDAY(DATE(2024,2,29))", "5"), ("=ROUND(PMT(0.05/12,360,200000),2)", "-1073.64"), ("=ROW()", "51"), ("=NOPE(1)", "#NAME?"), ("=SUM(", "?")
+            ("=TEXTJOIN(\",\",TRUE,A1:A5)", "north,South,north,east"), ("=TEXTJOIN(1/0,TRUE,\"a\",\"b\")", "#DIV/0!"), ("=TEXTJOIN(\",\",1/0,\"a\",\"b\")", "#DIV/0!"), ("=TEXTJOIN(\",\",TRUE,\"a\",1/0,\"b\")", "#DIV/0!"), ("=YEAR(DATE(2024,2,29))", "2024"), ("=DAY(EOMONTH(DATE(2024,1,15),1))", "29"), ("=WEEKDAY(DATE(2024,2,29))", "5"), ("=ROUND(PMT(0.05/12,360,200000),2)", "-1073.64"), ("=ROW()", "51"), ("=NOPE(1)", "#NAME?"), ("=SUM(", "?")
             ("=1=1", "TRUE"), ("=\"a\"=\"A\"", "TRUE"), ("=F51", "#CIRC!"), ("=RANK(20,B1:B5)", "4"), ("=NETWORKDAYS(DATE(2024,2,26),DATE(2024,3,3))", "5"), ("=CEILING(0.3,0.1)", "0.3")
         ]
         let bad: Vec<str> = []
         for c in cases { let got = say(mut b, c.0); if got != c.1 { bad.push("${c.0} -> $got want ${c.1}") } }
         if bad.len() > 0 { let shown = dbg(std.text.join(bad, " | ")) }
         assert bad.len() == 0
+    }
+}
+
+test "arithmetic rejects text Excel rejects, fixed functions reject extra args" {
+    provide { std.Unsafe, os.C } {
+        let b = book.fresh()
+        b.begin(0, book.Area { r0: 0, c0: 0, r1: 4, c1: 2 })
+        let rows: [(str, str, str); 5] = [("north", "10", "1"), ("South", "20", "2"), ("north", "30", "3"), ("east", "40", "4"), ("", "50", "x")]
+        for i in 0..5u64 { b.enter(0, i, 0, rows[i].0); b.enter(0, i, 1, rows[i].1); b.enter(0, i, 2, rows[i].2) }
+        b.finish()
+        let cases: [(str, str); 9] = [
+            ("=\"1,234\"+1", "#VALUE!"), ("=\"2/29/2024\"+0", "#VALUE!"), ("=\"12 monkeys\"+1", "#VALUE!"),
+            ("=\"5\"+1", "6"), ("=VALUE(\"1,234\")", "1234"), ("=DATEVALUE(\"2/29/2024\")", "45351"),
+            ("=ABS(1,2)", "#VALUE!"), ("=MID(\"abcdef\",2)", "#VALUE!"), ("=ROUND(2.675,2,3)", "#VALUE!")
+        ]
+        let bad: Vec<str> = []
+        for c in cases { let got = say(mut b, c.0); if got != c.1 { bad.push("${c.0} -> $got want ${c.1}") } }
+        if bad.len() > 0 { let shown = dbg(std.text.join(bad, " | ")) }
+        assert bad.len() == 0
+    }
+}
+
+test "TODAY and NOW refresh when the clock moves, with no edit between" {
+    provide { std.Unsafe, os.C } {
+        let b = book.fresh()
+        b.begin(0, book.Area { r0: 0, c0: 0, r1: 1, c1: 0 })
+        assert b.enter(0, 0, 0, "=TODAY()")
+        assert b.enter(0, 1, 0, "=NOW()")
+        b.finish()
+        assert b.volatiles
+        b.clock(45000.25)
+        let day = b.show(0, 0, 0).text
+        let now = b.show(0, 1, 0).text
+        assert day == "45000" && now == "45000.25"
+        // A day and three quarters on, with no edit in between: the clock alone must move them.
+        b.clock(45001.75)
+        let bad: Vec<str> = []
+        if b.show(0, 0, 0).text != "45001" { bad.push("TODAY stayed $day after the clock moved a day") }
+        if b.show(0, 1, 0).text != "45001.75" { bad.push("NOW stayed $now after the clock moved") }
+        if bad.len() > 0 { let shown = dbg(std.text.join(bad, " | ")) }
+        assert bad.len() == 0
+        // A book that never reads the clock does not pay for the tick.
+        let plain = book.fresh()
+        plain.begin(0, book.Area { r0: 0, c0: 0, r1: 0, c1: 0 })
+        assert plain.enter(0, 0, 0, "=1+1")
+        plain.finish()
+        assert !plain.volatiles && plain.show(0, 0, 0).text == "2"
+        let e = plain.epoch
+        plain.clock(46000.0)
+        assert plain.epoch == e && plain.now == 46000.0
+    }
+}
+
+test "formulas past the guard show #NAME?, never blank" {
+    provide { std.Unsafe, os.C } {
+        let b = book.fresh()
+        // A formula the parser cannot read, with no value from the file, shows an error — it must not vanish.
+        let f = b.load_formula(b.pool.add(b"1+(").to_u32(), 0, 0, 0, cell.EMPTY)
+        b.put(0, 0, 0, cell.calc(f))
+        assert b.show(0, 0, 0).text == "#NAME?"
+        // One with a value the file gave it keeps that value.
+        let g = b.load_formula(b.pool.add(b"1+(").to_u32(), 0, 0, 0, cell.num(42.0))
+        b.put(0, 0, 1, cell.calc(g))
+        assert b.show(0, 0, 1).text == "42"
+        // A chain cut at the reader's string limit parses no better: an error, not blank.
+        let cut: Vec<u8> = []
+        cut.push_bytes(b"1")
+        for i in 0..16382u64 { cut.push_bytes(b"+1") }
+        cut.push_bytes(b"+")
+        let h = b.load_formula(b.pool.add(cut.view_of()).to_u32(), 0, 0, 0, cell.EMPTY)
+        b.put(0, 0, 2, cell.calc(h))
+        assert b.show(0, 0, 2).text == "#NAME?"
+        // Chains inside the guard still compute: 4000 terms show 4000.
+        let s = "1"
+        for i in 0..3999u64 { s = "${s}+1" }
+        b.begin(0, book.Area { r0: 1, c0: 0, r1: 1, c1: 0 })
+        assert b.enter(0, 1, 0, "=$s")
+        b.finish()
+        assert b.show(0, 1, 0).text == "4000"
+        // A chain past the guard errors instead of running the stack out.
+        let t = "1"
+        for i in 0..9999u64 { t = "${t}+1" }
+        b.begin(0, book.Area { r0: 2, c0: 0, r1: 2, c1: 0 })
+        assert b.enter(0, 2, 0, "=$t")
+        b.finish()
+        assert b.show(0, 2, 0).text == "#NAME?"
     }
 }
 
