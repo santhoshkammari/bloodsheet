@@ -19,7 +19,7 @@ A spreadsheet for Linux in [Blood](https://github.com/anomalyco/blood) 0.0.22 (p
 - `files` picks a reader by content: `csv`, `xlsx`, `xlsb`, `xls` + `ole`, `ods`, `json`, `parquet`, `xml`.
 
 ## Rules
-- Generated, do not edit: `src/fontdata.blood` (`tools/embed_fonts.py`), `src/glyphs.blood` (`tools/embed_glyphs.py ./bloodsheet`). After changing fonts, icons or the ribbon: build, run `embed_glyphs.py`, build again. If it is stale the app still works, it only starts slower.
+- Generated, do not edit: `src/fontdata.blood` (`tools/embed_fonts.py`), `src/glyphs.blood` (`tools/embed_glyphs.py ./bloodsheet`), `src/wmicon.blood` (`tools/embed_wmicon.py`, the window icon; design lives in `tools/make_icons.py`). After changing fonts, icons or the ribbon: build, run `embed_glyphs.py`, build again. If it is stale the app still works, it only starts slower.
 - Every button must do something. New command: add it to `Cmd`, handle it in `act`, place it in the ribbon.
 - Start-up work is counted in microseconds. Run `bench/start.py` before and after touching `main`, `loop`, `x11`, `pen` or `chrome`.
 - A CSV stays on disk. Never read all of it in one step; the loop scans it in slices while idle.
