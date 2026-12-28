@@ -49,14 +49,15 @@ def main():
         ax.set_yscale("log")
         ax.set_xticks(range(len(cases)), labels, fontsize=9)
         ax.set_title(title, fontsize=10.5)
-        ax.set_ylim(top=max(v for a in d[key] for v in a.values() if v) * 6)
+        vals = [v for a in d[key].values() for v in a.values() if v]
+        ax.set_ylim(bottom=min(vals) * 0.5, top=max(vals) * 6)
         ax.grid(axis="y", alpha=.25, linewidth=.6)
         ax.spines[["top", "right"]].set_visible(False)
     handles, labs = axes[0].get_legend_handles_labels()
-    fig.legend(handles, labs, loc="lower center", ncol=3, frameon=False, fontsize=9)
+    fig.legend(handles, labs, loc="lower center", bbox_to_anchor=(.5, .075), ncol=3, frameon=False, fontsize=9)
     fig.suptitle("Bloodsheet vs Gnumeric and LibreOffice on the same laptop", fontsize=12, y=1.0)
-    fig.text(.5, .015, d.get("foot", ""), ha="center", fontsize=7.5, color="#555")
-    fig.tight_layout(rect=(0, .05, 1, .97))
+    fig.text(.5, .012, d.get("foot", ""), ha="center", va="bottom", fontsize=7.5, color="#555")
+    fig.tight_layout(rect=(0, .13, 1, .97))
     fig.savefig(PNG, dpi=150)
 
     with open(MD, "w") as f:

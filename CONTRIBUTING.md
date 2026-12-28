@@ -4,8 +4,9 @@ Small, boring pull requests ship faster here.
 
 ## Setup
 
-Linux x86-64 with Clang 16+ and glibc 2.34+. Install Blood with
-`curl -fsSL https://blood-lang.org/install.sh | sh`, then put `~/.blood/bin` on your PATH.
+Linux x86-64 with Clang 16+ and glibc 2.34+. Install the toolchain this repo pins
+(`package.blood` → `toolchain`): `curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.22`,
+then put `~/.blood/bin` on your PATH. A newer toolchain refuses older pins on purpose.
 
 ## Everyday commands
 

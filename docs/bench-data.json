@@ -1,0 +1,17 @@
+{
+  "cases": ["empty", "m100k"],
+  "labels": ["Empty window", "100,000-row CSV"],
+  "time_s": {
+    "bloodsheet": {"empty": 0.006, "m100k": 0.0072},
+    "gnumeric": {"empty": 0.26, "m100k": 8.69},
+    "libreoffice": {"empty": 2.11, "m100k": 3.15}
+  },
+  "mem_mb": {
+    "bloodsheet": {"empty": 8, "m100k": 9},
+    "gnumeric": {"empty": 28, "m100k": 105},
+    "libreoffice": {"empty": 164, "m100k": 228}
+  },
+  "note": "Bloodsheet also opens a 1,000,000-row CSV in 7.8 ms (median of 50 launches) and edits and saves a 10,000,000-row, 467 MB CSV in about 3 s at 12 MB PSS. Gnumeric and LibreOffice were not run at those sizes: at 100,000 rows they already take seconds and hold 105-228 MB.",
+  "foot": "Same 8-core laptop, 32 GB RAM, one private Xvfb per app. Time = window ready and program quiet (median of 50 launches for Bloodsheet); memory = PSS from /proc.\nMeasured 2026-12-28 with the Bloodsheet release binary, Gnumeric 1.12.56 and LibreOffice 24.2.7.2.",
+  "method": "bench/compare.py (all three apps on empty and a 100,000-row CSV), bench/start.py (launch time, median of 50), bench/big.py (10M-row edit and save). Numbers live in docs/bench-data.json; regenerate the graph with tools/bench_graph.py."
+}
