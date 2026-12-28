@@ -54,7 +54,7 @@ experiment with repro file, or dead).
 | e2 | cut loses merged ranges | clip.blood:50 | silent-wrong | code-read: merge carry is copy-only; issue #17 |
 | e3 | date entry clobbers number format | book.blood:528 | silent-wrong | held |
 | e4 | row insert height vs col insert width | book.blood:648 | cosmetic | held |
-| e5 | sort NaN breaks transitivity | calc.blood:89 | silent-wrong | held |
+| e5 | sort NaN breaks transitivity | calc.blood:89 | silent-wrong | EXPERIMENT DEAD: NaN unreachable — SQRT(-1), 0/0, 1e308*10 all give proper #NUM!/#DIV/0! |
 | e6 | stale REF nodes cause spurious recompute | calc.blood:448 | cosmetic | held |
 | e7 | column restyle logs 100k undo edits | style.blood:94 | cosmetic | held |
 | e8 | clear() orphans over-map entries | book.blood:619 | cosmetic | held |
@@ -94,18 +94,16 @@ experiment with repro file, or dead).
 | k9 | paste_text parses 16 MB before guard | clip.blood:124 | cosmetic(perf) | held |
 | k10 | quoted fields keep CR | clip.blood:130,138 | cosmetic | held |
 
-| f1 | filter list shows only display text; rounding collapses distinct values | act.blood:601 | silent-wrong | code-read |
+| f1 | filter list + hiding use display text; values rounding alike collapse | act.blood:521,601 | silent-wrong | code-read; issue #31 |
 | f2 | SUMIF criteria "1,000"/"5%" become numbers | fns.blood:68 | silent-wrong | held: no divergence provable w/o Excel |
 | f3 | whole-cell replace re-parses: text->number flip | seek.blood:86 entry.blood:86 | silent-wrong | code-read; issue #29 |
 | f4 | replace on date cell leaves text | seek.blood:86 | silent-wrong | code-read; issue #29 |
-| f5 | filter drops blank/whitespace-only rows | act.blood:596,607 | silent-wrong | code-read; issue #31 |
+| f5 | whole-cell replace on percent cell | entry.blood:88 | OK | probe: 15%->20% stays Num(0.2) fmt[0%] |
 | f6 | percent-formatted input divided by 100 | entry.blood:88 | silent-wrong | code-read; issue #28 |
-| f7 | numFmt literal text split into ; sections | numfmt.blood:15,22 | silent-wrong | code-read; issue #32 |
-| f8 | find/replace ignores formula string literals | seek.blood:86-98 | cosmetic | code-read; held |
-| f9 | entry accepts 1e999, 9999,999 | entry.blood:21,78 | silent-wrong | code-read; issue #30 |
-| f10 | dates.blood tests skip the 1900 leap bug they test | dates.blood:83 | test-gap | code-read; held |
-| f11 | lower() with length change disables case-insensitivity | seek.blood:89 | cosmetic(latent) | code-read; held |
-| f12 | entry accepts 1/9999/99 as a date | entry.blood:48,68 | cosmetic | code-read; held |
+| f7 | filter never re-applies after a cell edit | act.blood:557 | cosmetic | code-read; held |
+| f8 | 1900 dates: 2/29/1900 and 3/1/1900 share a serial; 12/31/1899 -> 0 | dates.blood:19 | silent-wrong(edge) | held: reviewer probe only, unverified; 1900 dates are an edge |
+| f9 | entry accepts 1e999 (inf) and 9999,999 | entry.blood:21,78 | silent-wrong | code-read; issue #30 |
+| f10 | lower() length change silently disables case-insensitive replace | seek.blood:89 | cosmetic(latent) | code-read: guard falls back to case-sensitive; held |
 
 ## Experiments
 
@@ -141,5 +139,5 @@ merges · #18 xlsx row/col limits · #19 --convert drops sheets · #20 percent r
 #21 save/convert message polish · #22 save-past-CSV-end panic · #23 defined-name scope ·
 #24 json/jsonl whole-read · #25 test-coverage gap (readers+calc untested) ·
 #26 256KB external-copy cap · #27 INCR spec deviations ·
-#28 percent-entry semantics · #29 replace re-parse · #30 entry edges ·
+#28 percent-entry semantics · #29 replace re-parse · #30 entry edges · #31 filter display-text collapse
 #31 filter drops blanks · #32 format-literal split
