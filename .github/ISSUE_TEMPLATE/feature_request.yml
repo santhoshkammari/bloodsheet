@@ -1,0 +1,24 @@
+name: Feature request
+description: A command, format or behaviour the app should have
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The job, not the solution. "Sort by two columns" not "add a sort button".
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like the app to do
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Does it fit the app?
+      options:
+        - label: It keeps the app dependency-free and fast to start
+        - label: It works from the keyboard like Excel

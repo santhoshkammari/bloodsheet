@@ -1,0 +1,42 @@
+name: Bug report
+description: Something crashes, renders wrong or loses data
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Bloodsheet version
+      description: Output of `bloodsheet --version`, or the release tag you installed.
+    validations:
+      required: true
+  - type: input
+    id: file
+    attributes:
+      label: File you opened
+      description: xlsx / csv / parquet / … and roughly how big (rows, MB).
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you expected, what you got. A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to repeat it
+      placeholder: |
+        1. Open file.xlsx
+        2. Press Ctrl+F
+        3. Type …
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Linux and window manager
+      description: e.g. Ubuntu 24.04, X11, GNOME 46 / i3 / wayland via XWayland.
+    validations:
+      required: true
