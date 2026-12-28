@@ -527,3 +527,13 @@ pub fn Window.next(mut x: Window, ms: i32) -> Option<Event> needs { os.C } fails
         x.flush()
     }
 }
+
+test "the window tells the WM its pid and input hints" {
+    let pid = false
+    let hints = false
+    for n in NAMES {
+        if n == "_NET_WM_PID" { pid = true }
+        if n == "WM_HINTS" { hints = true }
+    }
+    assert pid && hints
+}
