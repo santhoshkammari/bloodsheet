@@ -170,3 +170,14 @@ crash and most silent-wrong bugs, and none of them has a unit test (#25). The GU
 layers (clipboard, WM, input) are spec-deviations and latent races rather than
 crashes — the wire formats themselves verified correct end-to-end.
 #31 filter drops blanks · #32 format-literal split
+## Fix wave — complete (2026-12-28)
+
+All 37 filed issues fixed, one PR each (#38–#74), merged in issue order. Every PR carried
+a red→green regression test and passed check / test / build / paired-A/B bench (no start
+regression: merged main measures 5.81 ms median vs 5.76 ms baseline, load 5.9). Post-merge
+gates on main: 83/83 unit tests, 8/8 tests/ui.py scenarios (incl. new `grab` and `intl`),
+build ok. Notable calls made during merge: #12 made float ordering exact in both directions
+(the issue's own expected table); #13 kept #10's TEXTJOIN error propagation; #21 kept #19's
+dropped-sheet warning alongside the new arg errors; #23 kept #7's volatile-name flag on the
+4-tuple names; #37 unioned the FFI allowlists (#36 getpid + #37 socketpair/fcntl).
+Branches and worktrees deleted; zero open issues, zero open PRs.
