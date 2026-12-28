@@ -15,6 +15,20 @@ pub fn leaf(path: str) -> str {
     path[i..path.len].clone()
 }
 
+/// JSON files are read whole into memory, so they get the csv block-read cap of 1 GiB.
+pub const JSON_CAP: u64 = 1u64 << 30
+
+fn json_guard(size: u64, path: str) fails { xlsx.Broken } {
+    if size > JSON_CAP { fail xlsx.Broken { why: "${leaf(path)} is too big to open. JSON files are limited to 1 GiB." } }
+}
+
+test "json files over the cap are refused" {
+    assert JSON_CAP == 1u64 << 30
+    json_guard(JSON_CAP, "data.jsonl")?
+    let raised = try { json_guard(JSON_CAP + 1, "data.jsonl")?; false } catch { _ => true }
+    assert raised
+}
+
 fn whole(fd: i32, size: u64) -> Vec<u8> needs { os.C } {
     let d: Vec<u8> = []
     os.read_at(fd, 0, size, mut d)
@@ -65,7 +79,7 @@ pub fn open(path: str) -> book.Book needs { os.C, std.sys.Fs } fails { xlsx.Brok
         return b
     }
     if h.len >= 2 && h[0] == 9 && (h[1] == 8 || h[1] == 0 || h[1] == 2 || h[1] == 4) { return xls.read(whole(fd, size))? }
-    if kind == "json" || kind == "jsonl" || kind == "ndjson" { return json.read(whole(fd, size))? }
+    if kind == "json" || kind == "jsonl" || kind == "ndjson" { json_guard(size, path)?; return json.read(whole(fd, size))? }
     let b = book.fresh()
     if h.len >= 2 && ((h[0] == 0xff && h[1] == 0xfe) || (h[0] == 0xfe && h[1] == 0xff)) {
         let text = utf16(whole(fd, size))
