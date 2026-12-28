@@ -52,7 +52,7 @@ experiment with repro file, or dead).
 | c10 | row index past 1048576 accepted | src/calc.blood:105 | silent-wrong | EXPERIMENT A1048577->0; issue #15 |
 | e1 | cross-sheet cut wipes undo | clip.blood:115 | silent-wrong | code-read undo.clear(); issue #16 |
 | e2 | cut loses merged ranges | clip.blood:50 | silent-wrong | code-read: merge carry is copy-only; issue #17 |
-| e3 | date entry clobbers number format | book.blood:528 | silent-wrong | held |
+| e3 | date entry clobbers number format | book.blood:528 | silent-wrong | held: upgrade is deliberate (date entry onto non-date fmt); Excel ground truth needed |
 | e4 | row insert height vs col insert width | book.blood:648 | cosmetic | held |
 | e5 | sort NaN breaks transitivity | calc.blood:89 | silent-wrong | EXPERIMENT DEAD: NaN unreachable — SQRT(-1), 0/0, 1e308*10 all give proper #NUM!/#DIV/0! |
 | e6 | stale REF nodes cause spurious recompute | calc.blood:448 | cosmetic | held |
@@ -87,7 +87,7 @@ experiment with repro file, or dead).
 | k2 | INCR chunks typed INCR dropped | x11.blood:462 | silent-wrong(latent) | code-read; issue #27 |
 | k3 | cross-sheet cut wipes undo | clip.blood:115 | silent-wrong | cross-check of e1; issue #16 |
 | k4 | cut loses merges | clip.blood:50 | silent-wrong | cross-check of e2; issue #17 |
-| k5 | paste anchors top-left not active cell | clip.blood:36 | silent-wrong? | held: Excel anchor behaviour not settled |
+| k5 | paste anchors top-left not active cell | clip.blood:36 | silent-wrong? | held: differs only when selecting bottom-up; Excel active-cell anchor not worth GUI chase |
 | k6 | 16 MB promise vs ~256 KB real cap | clip.blood:24 x11.blood:408 | silent-wrong | code-read; issue #26 |
 | k7 | INCR re-read gate reads 4 bytes | x11.blood:493 | cosmetic(latent) | code-read vs spec; issue #27 |
 | k8 | filtered source desyncs pasted merges | clip.blood:32,69 | silent-wrong(edge) | held: GUI repro needed |
