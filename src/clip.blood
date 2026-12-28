@@ -21,9 +21,19 @@ pub fn App.copy_cells(mut a: App, cut: bool) needs { os.C } {
         out.push(10)
     }
     if z.one() && out.len() > 0 { out.truncate(out.len() - 1) }
-    if out.len() > 16000000 { a.say("Copied. Other apps can take at most 16 MB, so paste it here.") }
+    // serve_clip hands the text over only while it fits one request; warn there, with the real number.
+    if a.clip_cap > 0 && out.len() + 64 >= a.clip_cap {
+        a.say("Copied. Other apps can take at most ${size_str(a.clip_cap.saturating_sub(65))}, so paste it here.")
+    }
     a.offer = .Some(std.text.from_utf8_lossy(out))
     a.clip = .Some(Clip { sheet: sh, a: z, cut })
+}
+
+/// A byte count in the words a person would use.
+fn size_str(n: u64) -> str {
+    if n < 1000000 { "${numfmt.format((n / 1024).to_f64(), "#,##0").text} KB" }
+    else if n < 1000000000 { "${numfmt.format((n.to_f64() / 1048576.0 * 10.0).round() / 10.0, "#,##0.0").text} MB" }
+    else { "${numfmt.format((n.to_f64() / 1000000000.0 * 10.0).round() / 10.0, "#,##0.0").text} GB" }
 }
 
 /// Pastes cells copied here, repeated when the selection is a multiple of them.
@@ -47,7 +57,7 @@ pub fn App.paste_own(mut a: App, k: Clip, how: Cmd) needs { os.C, std.sys.Fs } {
         cells.push((v, a.b.sheets[k.sheet].look(r, c)))
     } }
     a.b.begin(sh, to)
-    if k.cut { a.move_cells(k, to, cells); return }
+    if k.cut { a.move_cells(k, to, cells, how); return }
     let r = to.r0
     while r <= to.r1 {
         let i = (r - to.r0) % h
@@ -87,7 +97,7 @@ fn App.unmerge(mut a: App, sh: u64, z: book.Area) {
 }
 
 /// Moves cut cells; formulas keep reading the same cells and references to them follow.
-fn App.move_cells(mut a: App, k: Clip, to: book.Area, cells: Vec<(u64, u16)>) needs { os.C, std.sys.Fs } {
+fn App.move_cells(mut a: App, k: Clip, to: book.Area, cells: Vec<(u64, u16)>, how: Cmd) needs { os.C, std.sys.Fs } {
     let sh = a.b.active
     let w = k.a.c1 - k.a.c0 + 1
     // One undo step covers one sheet, so a move between sheets cannot be taken back as a whole.
@@ -106,13 +116,34 @@ fn App.move_cells(mut a: App, k: Clip, to: book.Area, cells: Vec<(u64, u16)>) ne
         a.b.put(sh, r, c, v)
         a.b.put_look(sh, r, c, cells[i].1)
     }
+    if how != .PasteValues {
+        // Merged cells come along, as they do on a copy; they leave the source behind.
+        let new: Vec<book.Area> = []
+        let keep: Vec<book.Area> = []
+        for m in a.b.sheets[k.sheet].shape.merges {
+            if m.r0 < k.a.r0 || m.r1 > k.a.r1 || m.c0 < k.a.c0 || m.c1 > k.a.c1 { keep.push(m); continue }
+            let (y, x) = (to.r0 + m.r0 - k.a.r0, to.c0 + m.c0 - k.a.c0)
+            new.push(book.Area { r0: y, c0: x, r1: y + m.r1 - m.r0, c1: x + m.c1 - m.c0 })
+        }
+        if same {
+            a.b.keep_shape(sh)
+            a.b.sheets[sh].shape.merges = move keep
+            if new.len() > 0 { a.unmerge(sh, to); a.b.sheets[sh].shape.merges.append_copy(new) }
+        } else if new.len() > 0 {
+            a.b.sheets[k.sheet].shape.merges = move keep
+            a.b.keep_shape(sh); a.unmerge(sh, to); a.b.sheets[sh].shape.merges.append_copy(new)
+        }
+    }
     a.b.move_refs(k.sheet, k.a, sh, to.r0.to_i64() - k.a.r0.to_i64(), to.c0.to_i64() - k.a.c0.to_i64())
+    let n = a.b.undo.len()
     a.done()
     if !same {
         a.b.begin(k.sheet, k.a)
         for r in k.a.r0..k.a.r1 + 1 { for c in k.a.c0..k.a.c1 + 1 { a.b.put(k.sheet, r, c, cell.EMPTY); a.b.put_look(k.sheet, r, c, 0) } }
         a.b.finish()
-        a.b.undo.clear()
+        // The move is one non-undoable step: drop the steps it just pushed,
+        // leaving the history before it untouched.
+        while a.b.undo.len() > n { a.b.undo.try_remove(a.b.undo.len() - 1) }
     }
     a.select(to.r0, to.c0, to.r1, to.c1)
 }
@@ -307,5 +338,84 @@ test "copying, moving and filling" {
         a.paste_text("x\t\"two\nlines\"\r\n5%\t=1+1\n")
         assert a.b.show(0, 30, 1).text == "two\nlines" && a.b.show(0, 31, 0).text == "5%" && a.b.show(0, 31, 1).text == "2"
         assert a.sel.r1 == 31 && a.sel.c1 == 1
+    }
+}
+
+test "copy warns when other apps cannot take it" {
+    provide { std.Unsafe, os.C, std.sys.Host } {
+        let a = App.new(Pen { c: gfx.Canvas.new(1366, 700) }, book.fresh())
+        a.layout()
+        // 2,000 rows of 5 numbers: about 110 KB of text, past the 100,000-byte cap below.
+        let row = "1234567890\t1234567890\t1234567890\t1234567890\t1234567890\n"
+        let big = ""
+        for _ in 0..2000 { big = "${big}${row}" }
+        a.paste_text(big)
+        a.select(0, 0, 1999, 4)
+        // A connection without BIG-REQUESTS: other apps can take at most 100,000 bytes.
+        a.clip_cap = 100000
+        a.copy_cells(false)
+        assert (a.offer ?? "").len > 100000
+        assert a.toast.len > 0 && a.toast.contains("KB") && !a.toast.contains("16 MB")
+        // The same copy on a big-requests connection: no warning.
+        a.toast = ""
+        a.clip_cap = 16777212
+        a.copy_cells(false)
+        assert a.toast.len == 0
+    }
+}
+
+test "cut moves merged ranges" {
+    provide { std.Unsafe, os.C, std.sys.Host } {
+        let a = App.new(Pen { c: gfx.Canvas.new(1366, 700) }, book.fresh())
+        a.layout()
+        assert a.b.enter(0, 0, 0, "1") && a.b.enter(0, 1, 1, "2")
+        a.b.keep_shape(0)
+        a.b.sheets[0].shape.merges.push(book.Area { r0: 0, c0: 0, r1: 1, c1: 1 })
+        a.select(0, 0, 1, 1)
+        a.copy_cells(true)
+        a.go(5, 5)
+        let k = std.mem.take(mut a.clip) ?? Clip { sheet: 9, a: a.sel, cut: false }
+        a.paste_own(k, .Paste)
+        assert a.b.show(0, 5, 5).text == "1" && a.b.show(0, 6, 6).text == "2"
+        let moved = false
+        let left = false
+        for m in a.b.sheets[0].shape.merges {
+            if m.r0 == 5 && m.c0 == 5 && m.r1 == 6 && m.c1 == 6 { moved = true }
+            if m.r0 == 0 && m.c0 == 0 { left = true }
+        }
+        assert moved && !left
+    }
+}
+
+test "a cut between sheets leaves the history before it" {
+    provide { std.Unsafe, os.C, std.sys.Host } {
+        let a = App.new(Pen { c: gfx.Canvas.new(1366, 700) }, book.fresh())
+        a.b.add_sheet(1)
+        a.layout()
+        // Two edits, each its own undo step.
+        a.b.begin(0, book.Area { r0: 0, c0: 0, r1: 0, c1: 0 })
+        assert a.b.enter(0, 0, 0, "1")
+        a.b.finish()
+        a.b.begin(0, book.Area { r0: 0, c0: 1, r1: 0, c1: 1 })
+        assert a.b.enter(0, 0, 1, "2")
+        a.b.finish()
+        assert a.b.undo.len() == 2
+        for q in a.b.undo { dbg("pre S${q.sheet} at ${q.at.r0},${q.at.c0}") }
+        // Cut A1 of the first sheet and paste it on the second.
+        a.select(0, 0, 0, 0)
+        a.copy_cells(true)
+        a.b.active = 1
+        a.go(5, 5)
+        let k = std.mem.take(mut a.clip) ?? Clip { sheet: 9, a: a.sel, cut: false }
+        a.paste_own(k, .Paste)
+        for q in a.b.undo { dbg("S${q.sheet} at ${q.at.r0},${q.at.c0} edits ${q.edits.len()}") }
+        assert a.b.source(1, 5, 5) == "1" && a.b.source(0, 0, 0) == ""
+        // The move itself cannot be taken back as a whole, but the earlier steps stay.
+        assert a.b.undo.len() == 2
+        let _ = a.b.undo_step()
+        // Undo takes back the "2" edit; the cut stays cut (A1 gone, "1" on the other sheet).
+        assert a.b.source(0, 0, 1) == "" && a.b.source(0, 0, 0) == "" && a.b.source(1, 5, 5) == "1"
+        let _ = a.b.redo_step()
+        assert a.b.source(0, 0, 1) == "2"
     }
 }

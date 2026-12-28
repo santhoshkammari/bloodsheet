@@ -52,6 +52,16 @@ pub fn Line.word(mut l: Line, at: u64) {
     while l.at < l.s.len && in_word(l.s.byte(l.at)) { l.at += 1 }
 }
 
+/// Selects the whole line around a place, for a triple click.
+pub fn Line.line(mut l: Line, at: u64) {
+    let lo = at
+    while lo > 0 && l.s.byte(lo - 1) != 10 { lo -= 1 }
+    let hi = at
+    while hi < l.s.len && l.s.byte(hi) != 10 { hi += 1 }
+    l.mark = lo
+    l.at = hi
+}
+
 /// Handles an editing key; false when the key means something else.
 pub fn Line.key(mut l: Line, sym: u32, ch: u32, m: x11.Mods) -> bool {
     let to = l.at
@@ -77,6 +87,18 @@ pub fn Line.key(mut l: Line, sym: u32, ch: u32, m: x11.Mods) -> bool {
     l.at = to
     if !m.shift { l.mark = to }
     true
+}
+
+test "triple click picks the whole line around the click" {
+    let l = Line {}
+    l.set("one two\nthree four")
+    l.line(11)
+    assert l.picked() == "three four"
+    l.line(2)
+    assert l.picked() == "one two"
+    l.set("plain")
+    l.line(3)
+    assert l.picked() == "plain"
 }
 
 test "typing, moving and deleting by character and word" {

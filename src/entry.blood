@@ -18,7 +18,7 @@ fn amount(s: str) -> Option<(f64, bool)> {
         // Groups of three after the first; only the last may carry decimals.
         let parts = std.text.split(s, ",")
         for i in 1..parts.len() { if (parts[i].find(".") ?? parts[i].len) != 3 || (i + 1 < parts.len() && parts[i].len != 3) { return .None } }
-        if parts[0].len == 0 || parts[0].len > 4 { return .None }
+        if parts[0].len == 0 || parts[0].len > 3 { return .None }
     }
     let t: str = if commas { std.text.replace(s, ",", "") } else { s.clone() }
     let b: [u8] = t
@@ -30,6 +30,7 @@ fn amount(s: str) -> Option<(f64, bool)> {
     }
     if !digits { return .None }
     let x = std.num.parse_f64(if b[0] == 43 { t[1..t.len].clone() } else { t.clone() }) catch { _ => { return .None } }
+    if !x.is_finite() { return .None }
     .Some((x, commas))
 }
 
@@ -84,8 +85,7 @@ pub fn read(text: str, code: str, now: f64) -> Got {
     if t.eq_ignore_ascii_case("false") { return Got { val: .Bool(false) } }
     if t.byte(0) == 35 { for i in 0..7u64 { if t.eq_ignore_ascii_case(cell.ERRORS[i]) { return Got { val: .Err(i.to_u8()) } } } }
     if amount(t) is .Some(x) {
-        // 5 typed into a percent cell means 5%.
-        if code.contains("%") { return Got { val: .Num(x.0 / 100.0) } }
+        // Excel stores the raw number; a percent cell's format displays it (issue 28).
         return Got { val: .Num(x.0), fmt: if x.1 { if t.contains(".") { "#,##0.00" } else { "#,##0" } } else { "" } }
     }
     if t.ends_with("%") { if amount(std.text.trim(t[0..t.len - 1])) is .Some(x) {
@@ -116,4 +116,30 @@ test "typed values" {
         assert g.val is .Num(x) && (x - c.1).abs() < 1e-9
     }
     for s in ["2/30/2024", "abc", "1,23", "12 monkeys", "1-2-3-4"] { assert read(s, "General", 45000.0).val is .Str(_) }
+}
+
+test "entry edges" {
+    // #30: overflow exponents and a 4-digit first comma group must not become numbers.
+    for s in ["1e999", "-1e999", "1E999", "9999,999", "9999,999.5"] {
+        assert read(s, "General", 45000.0).val is .Str(_)
+    }
+    let ok: [(str, f64); 3] = [("999,999", 999999.0), ("1,234.5", 1234.5), ("1e3", 1000.0)]
+    for c in ok {
+        let g = read(c.0, "General", 45000.0)
+        assert g.val is .Num(x) && (x - c.1).abs() < 1e-9
+    }
+}
+
+test "plain numbers into a percent cell keep the raw value (issue 28)" {
+    let g = read("5", "0%", 45000.0)
+    assert g.val is .Num(x) && (x - 5.0).abs() < 1e-9
+    assert g.fmt == ""
+    let g = read("1,234.5", "0.00%", 45000.0)
+    assert g.val is .Num(x) && (x - 1234.5).abs() < 1e-9
+    let g = read("-2", "0%", 45000.0)
+    assert g.val is .Num(x) && (x - (-2.0)).abs() < 1e-9
+    // A typed % still means what it says, whatever the cell holds: 20% is 0.2.
+    let g = read("20%", "0%", 45000.0)
+    assert g.val is .Num(x) && (x - 0.2).abs() < 1e-9
+    assert g.fmt == "0%"
 }

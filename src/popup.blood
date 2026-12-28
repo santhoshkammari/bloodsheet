@@ -133,7 +133,7 @@ fn App.filter_menu(mut a: App) {
     a.p.rect(x + 8, at + 3, 214, 1, 0xe3e3e3)
     at += 8
     let all = true
-    for v in a.values { if !v.1 { all = false } }
+    for v in a.values { if !v.2 { all = false } }
     let n: u64 = 9
     a.pop.scroll = std.num.min(a.pop.scroll, a.values.len().saturating_sub(n))
     for k in 0..n + 1 {
@@ -142,9 +142,9 @@ fn App.filter_menu(mut a: App) {
         if k > 0 && i > a.values.len() { break }
         let act = if k == 0 { Act { c: .FilterAll } } else { Act { c: .FilterItem, n: i - 1 } }
         if a.p.hit(x + 4, at, 222, 20, act) { a.p.round(x + 4, at, 222, 20, 3, HOVER) }
-        let on = if k == 0 { all } else { a.values[i - 1].1 }
+        let on = if k == 0 { all } else { a.values[i - 1].2 }
         a.p.check(x + 11, at + 4, on)
-        let name = if k == 0 { "(Select all)" } else if a.values[i - 1].0.len == 0 { "(Blanks)" } else { a.values[i - 1].0.clone() }
+        let name = if k == 0 { "(Select all)" } else if a.values[i - 1].1.len == 0 { "(Blanks)" } else { a.values[i - 1].1.clone() }
         a.p.fit(x + 32, at + 14, 184, name, 12.5, 0, INK)
         at += 20
     }

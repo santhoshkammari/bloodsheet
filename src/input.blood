@@ -207,6 +207,35 @@ pub fn App.pasted(mut a: App, text: str) needs { os.C, std.sys.Fs } {
     a.paste_text(text)
 }
 
+/// Counts the presses at one place, to tell a double click from a triple one.
+struct Clicks { last: u32 = 0, x: i64 = 0, y: i64 = 0, twice: bool = false, thrice: bool = false }
+
+/// Folds one press into the count; afterwards twice or thrice says which click this is.
+fn Clicks.hit(mut c: Clicks, x: i64, y: i64, right: bool, time: u32) {
+    let near = !right && time - std.num.min(c.last, time) < 400 && (x - c.x).abs() < 4 && (y - c.y).abs() < 4
+    c.thrice = near && c.twice
+    c.twice = near && !c.twice
+    c.last = if right { 0 } else { time }
+    c.x = x
+    c.y = y
+}
+
+test "the click counter tells a double click from a triple one" {
+    let c = Clicks {}
+    c.hit(10, 10, false, 1000)
+    assert !c.twice && !c.thrice
+    c.hit(10, 10, false, 1200)
+    assert c.twice && !c.thrice
+    c.hit(10, 10, false, 1400)
+    assert !c.twice && c.thrice
+    c.hit(10, 10, false, 5000)
+    assert !c.twice && !c.thrice
+    c.hit(10, 10, false, 5200)
+    assert c.twice && !c.thrice
+    c.hit(10, 10, false, 5400)
+    assert !c.twice && c.thrice
+}
+
 /// The last hit under a place, which is the one on top; its index or `hits.len()`.
 fn App.hit_at(a: App, x: i64, y: i64) -> u64 {
     let i = a.p.hits.len()
@@ -241,10 +270,9 @@ pub fn App.press(mut a: App, x: i64, y: i64, button: u8, m: x11.Mods, time: u32)
     if button >= 4 && button <= 7 { a.wheel(x, y, button % 2 == 0, button > 5, m); return }
     if button != 1 && button != 3 { return }
     let right = button == 3
-    a.twice = !right && time - std.num.min(a.last_click, time) < 400 && (x - a.press_x).abs() < 4 && (y - a.press_y).abs() < 4
-    a.last_click = if right || a.twice { 0 } else { time }
-    a.press_x = x
-    a.press_y = y
+    a.clicks.hit(x, y, right, time)
+    a.twice = a.clicks.twice
+    a.thrice = a.clicks.thrice
     let i = a.hit_at(x, y)
     let found = i < a.p.hits.len()
     let on_pop = a.pop.kind != .None && found && i >= a.pop_hits
@@ -276,16 +304,29 @@ pub fn App.press(mut a: App, x: i64, y: i64, button: u8, m: x11.Mods, time: u32)
     }
     if x >= a.gr && y >= a.gy && y < a.gb {
         let (at, n) = a.vthumb()
-        a.drag = .VBar
-        a.grab = if y >= at && y < at + n { y - at } else { n / 2 }
-        a.dragged(x, y)
+        if y >= at && y < at + n {
+            a.drag = .VBar
+            a.grab = y - at
+            a.dragged(x, y)
+            return
+        }
+        // A click on the track pages by a screenful towards the click, like Excel.
+        let seen = std.num.max(a.rows.len().to_i64(), 1)
+        let to = if y < at { a.top.to_i64() - seen } else { a.top.to_i64() + seen }
+        a.top = std.num.clamp(to, 0, a.last_line().to_i64()).to_u64()
         return
     }
     if y >= a.gb && y < a.gb + a.p.px(10) && x >= a.gx {
         let (at, n) = a.hthumb()
-        a.drag = .HBar
-        a.grab = if x >= at && x < at + n { x - at } else { n / 2 }
-        a.dragged(x, y)
+        if x >= at && x < at + n {
+            a.drag = .HBar
+            a.grab = x - at
+            a.dragged(x, y)
+            return
+        }
+        let seen = std.num.max(a.cols.len().to_i64(), 1)
+        let to = if x < at { a.left.to_i64() - seen } else { a.left.to_i64() + seen }
+        a.left = std.num.clamp(to, 0, book.MAX_COL.to_i64()).to_u64()
         return
     }
     if y >= a.gb || y < a.gy - a.p.px(15) || a.rows.len() == 0 || a.cols.len() == 0 { return }
@@ -309,7 +350,7 @@ fn App.press_text(mut a: App, b: Box, x: i64, y: i64, m: x11.Mods) needs { os.C 
     a.focus = i
     let s = a.lines[i].s.clone()
     let at = a.p.spot(b, s, x, y)
-    if a.twice { a.lines[i].word(at) } else { a.lines[i].at = at; if !m.shift { a.lines[i].mark = at } }
+    if a.twice { a.lines[i].word(at) } else if a.thrice { a.lines[i].line(at) } else { a.lines[i].at = at; if !m.shift { a.lines[i].mark = at } }
     a.drag = .Text
     a.grab_i = i
 }
@@ -400,6 +441,22 @@ fn App.fill_beside(mut a: App) needs { os.C, std.sys.Fs } {
     if r > z.r1 { a.fill(z, book.Area { r1: r, ..z }, true) }
 }
 
+test "a drag starts, runs and ends with the pointer" {
+    provide { std.Unsafe, os.C, std.sys.Host } {
+        let a = App.new(Pen { c: gfx.Canvas.new(1366, 700) }, book.fresh())
+        a.layout()
+        let m = x11.Mods { shift: false, ctrl: false, alt: false }
+        let (x, y) = (a.gx + 76, a.gy + 30)
+        a.press(x, y, 1, m, 0)
+        assert a.drag is .Cells
+        a.moved(x + 76, y + 40, true)
+        let z = a.sel
+        assert z.r1 > z.r0 && z.c1 > z.c0
+        a.moved(x + 76, y + 40, false)
+        assert a.drag is .None && a.sel == z
+    }
+}
+
 /// The pointer moved. True when the window should be drawn again.
 pub fn App.moved(mut a: App, x: i64, y: i64, held: bool) -> bool needs { os.C, std.sys.Fs } {
     a.p.mx = x
@@ -435,6 +492,10 @@ fn App.size_now(mut a: App, rows: bool, i: u64, px: u64) {
     else { let p = a.b.sheets[sh].col(i).to_u32(); a.b.sheets[sh].shape.widths.insert(p, px.to_u16()) }
 }
 
+/// The smallest a row or column may be dragged to: a drag never hides, it only shrinks.
+const MIN_ROW_PX: i64 = 4
+const MIN_COL_PX: i64 = 8
+
 pub fn App.dragged(mut a: App, x: i64, y: i64) needs { os.C } {
     let (r, c) = a.cell_at(x, y)
     let last = a.last_row()
@@ -450,7 +511,9 @@ pub fn App.dragged(mut a: App, x: i64, y: i64) needs { os.C } {
         .WideCol | .TallRow => {
             let tall = a.drag is .TallRow
             let px = a.sized.to_f64() + ((if tall { y } else { x }) - a.grab).to_f64() / a.z()
-            a.size_now(tall, a.grab_i, std.num.clamp(px.round().to_i64(), 0, if tall { 546 } else { 1790 }).to_u64())
+            // A drag can shrink but never hide: hiding is the explicit HideRows/HideCols action.
+            let least = if tall { MIN_ROW_PX } else { MIN_COL_PX }
+            a.size_now(tall, a.grab_i, std.num.clamp(px.round().to_i64(), least, if tall { 546 } else { 1790 }).to_u64())
         }
         .VBar => {
             let (_, n) = a.vthumb()
@@ -466,7 +529,7 @@ pub fn App.dragged(mut a: App, x: i64, y: i64) needs { os.C } {
         }
         .Text => {
             let i = a.grab_i
-            for b in a.p.boxes.clone() { if b.id == i && (i != EDIT || (b.y < a.gy - a.p.px(15)) == a.in_bar) { let s = a.lines[i].s.clone(); let to = a.p.spot(b, s, x, y); if !a.twice { a.lines[i].at = to } } }
+            for b in a.p.boxes.clone() { if b.id == i && (i != EDIT || (b.y < a.gy - a.p.px(15)) == a.in_bar) { let s = a.lines[i].s.clone(); let to = a.p.spot(b, s, x, y); if !a.twice && !a.thrice { a.lines[i].at = to } } }
         }
         .FillTo => {
             let z = a.sel
@@ -521,4 +584,38 @@ pub fn App.released(mut a: App, x: i64, y: i64, ctrl: bool) needs { os.C, std.sy
         _ => {}
     }
     let _ = x + y
+}
+
+test "row and column drags never hide, track clicks page" {
+    provide { std.Unsafe, os.C, std.sys.Host } {
+        let a = App.new(Pen { c: gfx.Canvas.new(1366, 700) }, book.fresh())
+        for r in 0..200u64 { assert a.b.enter(0, r, 0, "x") }
+        a.layout()
+        // Drag the bottom edge of row 0 far up: the row stays visible, never hidden.
+        a.drag = .TallRow
+        a.grab_i = 0
+        a.grab = a.rows[0].at + a.rows[0].n
+        a.sized = a.size_of(true, 0)
+        a.dragged(a.gx + 5, a.gy - 5000)
+        assert a.b.sheets[0].row_px(0) > 0
+        // The same for a column edge dragged far to the left.
+        a.drag = .WideCol
+        a.grab_i = 0
+        a.grab = a.cols[0].at + a.cols[0].n
+        a.sized = a.b.sheets[0].col_px(0)
+        a.dragged(a.gx - 5000, a.gy + 5)
+        assert a.b.sheets[0].col_px(0) > 0
+        // A click on the scrollbar track below the thumb pages down by a screenful.
+        a.drag = .None
+        a.top = 0
+        a.layout()
+        let (at, n) = a.vthumb()
+        let seen = a.rows.len()
+        assert at + n + 5 < a.gb
+        a.press(a.gr + 2, at + n + 5, 1, x11.Mods { shift: false, ctrl: false, alt: false }, 1000)
+        assert a.top == seen && a.drag is .None
+        // Above the thumb it pages back up.
+        a.press(a.gr + 2, a.gy + 2, 1, x11.Mods { shift: false, ctrl: false, alt: false }, 2000)
+        assert a.top == 0
+    }
 }
