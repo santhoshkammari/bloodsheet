@@ -1,5 +1,5 @@
 """Uses the app like a person and checks the files it saves. Usage: ui.py BINARY [SHOTS_DIR]"""
-import csv, os, sys, tempfile, time, traceback
+import csv, os, re, sys, tempfile, time, traceback
 from concurrent.futures import ProcessPoolExecutor
 import openpyxl
 from drive import App
@@ -87,6 +87,21 @@ def finding(a, t):
     s = save_as(a, t + "/find.csv"); a.shot(f"{SHOTS}/csvsaved.png"); same(s.replace("\r", "").strip().split("\n")[1], "Pear,3")
 
 
+def intl(a, t):
+    # us-intl dead keys and legacy Latin Extended keysyms, as they arrive on the wire.
+    os.system(f"DISPLAY={a.d} setxkbmap -layout us -variant intl")
+    dump = t + "/map.xkb"
+    os.system(f"DISPLAY={a.d} xkbcomp {a.d} - > {dump} 2>/dev/null")
+    patched, n = re.subn(r"key <FK13> \{[^}]*\};", "key <FK13> { [ scaron, scaron ] };", open(dump).read())
+    assert n == 1, "could not patch the keymap"
+    open(dump, "w").write(patched)
+    os.system(f"DISPLAY={a.d} xkbcomp {dump} {a.d} 2>/dev/null")
+    a.goto("A1"); a.key("dead_acute"); a.type("a"); a.key("Return")   # ' a composes to á
+    a.goto("A2"); a.key("scaron"); a.key("Return")                    # the legacy keysym 0x01b9 types š
+    w = save_as(a, t + "/intl.xlsx").active
+    same([w["A1"].value, w["A2"].value], ["á", "š"])
+
+
 def run(job):
     i, f = job
     t = tempfile.mkdtemp(); a = None
@@ -100,6 +115,6 @@ def run(job):
     return f.__name__, ok, why
 
 if __name__ == "__main__":
-    with ProcessPoolExecutor(6) as ex: res = list(ex.map(run, enumerate([typing, looks, structure, sorting, clipboard, finding])))
+    with ProcessPoolExecutor(6) as ex: res = list(ex.map(run, enumerate([typing, looks, structure, sorting, clipboard, finding, intl])))
     for n, ok, why in res: print("ok  " if ok else "FAIL", n, why)
     sys.exit(not all(r[1] for r in res))
