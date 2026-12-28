@@ -1,6 +1,5 @@
-# Bloodsheet
+# Bloodsheet <img src="linux/bloodsheet.svg" width="44" alt="Bloodsheet icon">
 
-![Bloodsheet icon](linux/bloodsheet.svg)
 [![Stars](https://img.shields.io/github/stars/santhoshkammari/bloodsheet?style=flat)](https://github.com/santhoshkammari/bloodsheet/stargazers) [![Forks](https://img.shields.io/github/forks/santhoshkammari/bloodsheet?style=flat)](https://github.com/santhoshkammari/bloodsheet/forks) [![Watchers](https://img.shields.io/github/watchers/santhoshkammari/bloodsheet?style=flat)](https://github.com/santhoshkammari/bloodsheet/watchers)
 
 **Why** — a native Linux spreadsheet with no Electron, no toolkit and no GPU: one small binary speaking raw X11 and shared memory, written in [Blood](https://github.com/anomalyco/blood).
