@@ -11,3 +11,4 @@
 /.blood/
 *.part
 __pycache__/
+dist/

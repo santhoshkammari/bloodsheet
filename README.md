@@ -23,4 +23,4 @@
 
 <p align="center">Also: 6 ms to an empty window · 8 ms to a 1,000,000-row CSV · a 10,000,000-row CSV edited and saved at 12 MB.</p>
 
-**Install** — [release tarball](https://github.com/santhoshkammari/bloodsheet/releases) or `git clone` + `./install.sh`. Opens xlsx, xlsb, xls, ods, csv, tsv, json, jsonl, parquet; saves xlsx, csv, tsv.
+**Install** — `sudo dpkg -i bloodsheet_0.2.0_amd64.deb` from [releases](https://github.com/santhoshkammari/bloodsheet/releases), or the tarball, or `git clone` + `./install.sh`. Opens xlsx, xlsb, xls, ods, csv, tsv, json, jsonl, parquet; saves xlsx, csv, tsv.
