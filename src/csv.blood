@@ -223,6 +223,8 @@ fn File.load(mut f: File, row: u64) -> u64 needs { os.C } {
 }
 
 pub fn File.count(mut f: File, row: u64) -> u64 needs { os.C } {
+    // Rows past the scanned end (typed in after the file end) are not on disk: no fields.
+    if row >= f.rows { return 0 }
     let k: view Block = f.blocks[f.load(row)]
     let i = row % STEP
     if i + 1 < k.rows.len() { (k.rows[i + 1] - k.rows[i]).to_u64() } else { 0 }
@@ -276,6 +278,20 @@ test "quotes, stray quotes and separators" {
     let got: Vec<str> = []
     for f in k.fields { got.push(unquote(b[f.from.to_u64()..f.to.to_u64()])) }
     assert got == ["a", "b,\"1\"\n2", "5\" pipe", "x", "", ""]
+}
+
+test "counting past the end of the scanned rows clamps instead of trapping" {
+    provide { os.C } {
+        let text: Vec<u8> = []
+        for r in 0..64u64 { if r > 0 { text.push(10) }; text.push_bytes(b"1,2") }
+        text.push(10)
+        let f = File { fd: -1, size: text.len(), sep: 44, starts: [0] }
+        for _ in 0..8 { f.blocks.push(Block {}) }
+        f.index(text)
+        assert f.rows == 64
+        assert f.count(64) == 0
+        assert f.count(65) == 0
+    }
 }
 
 fn rows_of(text: [u8]) -> u64 {
