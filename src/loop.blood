@@ -60,6 +60,8 @@ fn App.waits(a: App) -> bool {
 /// Runs until the window closes.
 pub fn App.live(mut a: App, mut w: x11.Window) needs { os.C, std.sys.Fs, std.sys.Clock } fails { x11.NoDisplay } {
     let t0 = std.perf.now_ns()
+    // How much of a copy other apps can take; the connection settles its size at open.
+    a.clip_cap = w.max_req
     let title = ""
     let stale = false
     let drawn_at: i64 = 0
