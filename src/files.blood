@@ -175,3 +175,67 @@ pub fn save(mut b: book.Book, path0: str) needs { os.C, std.sys.Fs } fails { xls
     }
     std.sys.Fs.rename(part, path) catch { _ => { fail xlsx.Broken { why: "Cannot replace ${leaf(path)}." } } }
 }
+
+/// utf16 decoded to text the way open() ends up showing it.
+fn u16(d: [u8]) -> str { std.text.from_utf8_lossy(utf16(d)) }
+
+test "extensions, leaves and UTF-16 decode" {
+    assert ext("a/b.XLSX") == "xlsx"
+    assert ext("data.csv") == "csv"
+    assert ext("noext") == ""
+    assert ext("trailing/") == ""
+    assert ext(".") == ""
+    assert leaf("x/y/z.ods") == "z.ods"
+    assert leaf("plain.txt") == "plain.txt"
+    let le: [u8] = [0xff, 0xfe, 0x68, 0x00, 0x69, 0x00]
+    assert u16(le) == "hi"
+    let be: [u8] = [0xfe, 0xff, 0x00, 0x68, 0x00, 0x69]
+    assert u16(be) == "hi"
+    let pair: [u8] = [0xff, 0xfe, 0x41, 0x00, 0x3d, 0xd8, 0x00, 0xde, 0x00]
+    assert u16(pair) == "A😀"
+    let acc: [u8] = [0xff, 0xfe, 0xe9, 0x00, 0x20, 0x00]
+    assert u16(acc) == "é "
+}
+
+
+
+test "a csv opens, saves and reopens with its cells" {
+    provide { std.Unsafe, os.C, std.sys.SystemFs } {
+        let p = "/tmp/bloodsheet-issue25-roundtrip.csv"
+        std.sys.Fs.write(p, std.bytes.of_str("name,value\nalpha,42\n\"q,uo\",3.5\n"))?
+        let b = files.open(p)?
+        assert b.sheets[0].name == "bloodsheet-issue25-roundtrip"
+        assert b.show(0, 0, 0).text == "name"
+        assert b.show(0, 1, 0).text == "alpha"
+        assert b.show(0, 1, 1).text == "42"
+        assert b.show(0, 2, 0).text == "q,uo"
+        assert b.show(0, 2, 1).text == "3.5"
+        files.save(mut b, p)?
+        let again = files.open(p)?
+        assert again.show(0, 0, 0).text == "name"
+        assert again.show(0, 1, 1).text == "42"
+        assert again.show(0, 2, 0).text == "q,uo"
+        std.sys.Fs.remove(p)?
+    }
+}
+
+test "a book saves as xlsx and reopens with every sheet" {
+    provide { std.Unsafe, os.C, std.sys.SystemFs } {
+        let p = "/tmp/bloodsheet-issue25-book.xlsx"
+        let b = book.fresh()
+        b.sheets.push(book.Sheet { name: "Second" })
+        b.begin(0, book.Area { r0: 0, c0: 0, r1: 0, c1: 1 })
+        b.enter(0, 0, 0, "one")
+        b.enter(0, 0, 1, "7")
+        b.finish()
+        b.begin(1, book.Area { r0: 0, c0: 0, r1: 0, c1: 0 })
+        b.enter(1, 0, 0, "two")
+        b.finish()
+        files.save(mut b, p)?
+        let g = files.open(p)?
+        assert g.sheets.len() == 2
+        assert g.show(0, 0, 0).text == "one" && g.show(0, 0, 1).text == "7"
+        assert g.show(1, 0, 0).text == "two"
+        std.sys.Fs.remove(p)?
+    }
+}
