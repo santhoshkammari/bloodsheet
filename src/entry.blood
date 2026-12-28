@@ -85,8 +85,7 @@ pub fn read(text: str, code: str, now: f64) -> Got {
     if t.eq_ignore_ascii_case("false") { return Got { val: .Bool(false) } }
     if t.byte(0) == 35 { for i in 0..7u64 { if t.eq_ignore_ascii_case(cell.ERRORS[i]) { return Got { val: .Err(i.to_u8()) } } } }
     if amount(t) is .Some(x) {
-        // 5 typed into a percent cell means 5%.
-        if code.contains("%") { return Got { val: .Num(x.0 / 100.0) } }
+        // Excel stores the raw number; a percent cell's format displays it (issue 28).
         return Got { val: .Num(x.0), fmt: if x.1 { if t.contains(".") { "#,##0.00" } else { "#,##0" } } else { "" } }
     }
     if t.ends_with("%") { if amount(std.text.trim(t[0..t.len - 1])) is .Some(x) {
@@ -129,4 +128,18 @@ test "entry edges" {
         let g = read(c.0, "General", 45000.0)
         assert g.val is .Num(x) && (x - c.1).abs() < 1e-9
     }
+}
+
+test "plain numbers into a percent cell keep the raw value (issue 28)" {
+    let g = read("5", "0%", 45000.0)
+    assert g.val is .Num(x) && (x - 5.0).abs() < 1e-9
+    assert g.fmt == ""
+    let g = read("1,234.5", "0.00%", 45000.0)
+    assert g.val is .Num(x) && (x - 1234.5).abs() < 1e-9
+    let g = read("-2", "0%", 45000.0)
+    assert g.val is .Num(x) && (x - (-2.0)).abs() < 1e-9
+    // A typed % still means what it says, whatever the cell holds: 20% is 0.2.
+    let g = read("20%", "0%", 45000.0)
+    assert g.val is .Num(x) && (x - 0.2).abs() < 1e-9
+    assert g.fmt == "0%"
 }
