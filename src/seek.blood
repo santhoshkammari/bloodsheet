@@ -82,10 +82,11 @@ pub fn App.stop_hunt(mut a: App) {
     if std.mem.take(mut a.hunt) is .Some(q) { if q.swap { a.done(); a.say("Stopped after ${commas(q.n)} cells.") } else { a.say("Stopped.") } }
 }
 
-/// Replaces the text inside one cell. The formula is what changes in a cell with a formula.
+/// Replaces the text inside one cell, keeping the cell's stored type. The formula
+/// is what changes in a cell with a formula.
 fn App.swap_in(mut a: App, r: u64, c: u64, what: str) -> bool needs { os.C } {
     let sh = a.b.active
-    let s = a.b.source(sh, r, c)
+    let s = a.b.edit_base(sh, r, c)
     let low = if a.match_case { s.clone() } else { std.text.lower(s) }
     // Lower case with other lengths would point at the wrong bytes.
     if low.len != s.len { low = s.clone() }
@@ -94,7 +95,7 @@ fn App.swap_in(mut a: App, r: u64, c: u64, what: str) -> bool needs { os.C } {
     let from: u64 = 0
     while find_at(low, what, from, a.whole) is .Some(i) { out = "$out${s[from..i]}$to"; from = i + what.len; if a.whole { break } }
     if from == 0 { return false }
-    a.b.enter(sh, r, c, "$out${s[from..s.len]}")
+    a.b.retype(sh, r, c, "$out${s[from..s.len]}")
 }
 
 pub fn App.swap_one(mut a: App) needs { os.C, std.sys.Fs } {
@@ -164,5 +165,36 @@ test "finding wraps around and replacing undoes in one step" {
         assert a.count_step()
         let t = a.totals ?? Totals { a: a.sel, sheet: 0, r: 0 }
         assert t.count == 3 && t.done
+    }
+}
+
+test "replace keeps the stored type: text numbers and dates" {
+    provide { std.Unsafe, os.C, std.sys.Host } {
+        let a = App.new(Pen { c: gfx.Canvas.new(1366, 700) }, book.fresh())
+        a.layout()
+        // A number stored as text stays text when 1 becomes 2.
+        assert a.b.enter(0, 0, 0, "'123")
+        a.lines[FIND].set("1")
+        a.lines[SWAP].set("2")
+        a.seek(false, true)
+        let _ = a.hunt_step()
+        assert a.b.show(0, 0, 0).text == "223" && a.b.value(0, 0, 0) is .Str(_)
+        // A date whose edited text is not a real date is left alone, not turned to text.
+        assert a.b.enter(0, 0, 1, "2/29/2024")
+        assert a.b.enter(0, 0, 2, "3/1/2024")
+        a.lines[FIND].set("2024")
+        a.lines[SWAP].set("2025")
+        a.seek(false, true)
+        let _ = a.hunt_step()
+        let v = a.b.value(0, 0, 1)
+        assert v is .Num(x) && (x - 45351.0).abs() < 1e-9 && a.b.show(0, 0, 1).text == "2/29/2024"
+        assert a.b.show(0, 0, 2).text == "3/1/2025" && a.b.value(0, 0, 2) is .Num(y) && (y - 45717.0).abs() < 1e-9
+        // A plain number still edits as a number.
+        assert a.b.enter(0, 0, 3, "12")
+        a.lines[FIND].set("1")
+        a.lines[SWAP].set("5")
+        a.seek(false, true)
+        let _ = a.hunt_step()
+        assert a.b.value(0, 0, 3) is .Num(x) && x == 52.0 && a.b.show(0, 0, 3).text == "52"
     }
 }
