@@ -7,6 +7,8 @@ const NONE: u32 = 0xffffffff
 const BAD: u32 = 0xfffffffe
 const BUSY: u32 = 0xffffffff
 const QUEUED: u32 = 0xfffffffe
+/// How deep one formula's value walk may nest before it gives up with #NAME?; an 8 MB stack runs out near 9.5k frames.
+const MAXWALK: u32 = 8192
 
 const K_NUM: u8 = 0
 const K_STR: u8 = 1
@@ -108,7 +110,7 @@ fn Reader.spot(mut r: Reader) -> Option<Spot> {
     r.at = i
     let c: i64 = if letters == 0 { -1 } else if fixed & 2 != 0 { col.to_i64() - 1 } else { col.to_i64() - 1 + r.dc }
     let w: i64 = if i == digits { -1 } else if fixed & 1 != 0 { row.to_i64() - 1 } else { row.to_i64() - 1 + r.dr }
-    if (letters > 0 && (c < 0 || c > 16383)) || (i > digits && w < 0) { return .Some(Spot { r: WHOLE - 1, c: WHOLE - 1, fixed: 255 }) }
+    if (letters > 0 && (c < 0 || c > 16383)) || (i > digits && (w < 0 || w > 1048575)) { return .Some(Spot { r: WHOLE - 1, c: WHOLE - 1, fixed: 255 }) }
     .Some(Spot { r: if w < 0 { WHOLE } else { w.to_u32() }, c: if c < 0 { WHOLE } else { c.to_u32() }, fixed })
 }
 
@@ -280,10 +282,14 @@ fn parse(mut b: book.Book, src: [u8], sheet: u64, dr: i64, dc: i64) -> u32 {
     root
 }
 
+/// Text that can read the clock, in any case: TODAY or NOW somewhere in it.
+pub fn volatile_text(s: str) -> bool { let low = std.text.lower(s); low.contains("today") || low.contains("now") }
+
 /// A typed formula; NONE when it does not parse.
 pub fn book.Book.add_formula(mut b: book.Book, text: str, sheet: u64) -> u32 {
     let root = parse(mut b, text, sheet, 0, 0)
     if root == NONE { return NONE }
+    if volatile_text(text) { b.volatiles = true }
     let id = b.pool.add(text)
     b.formulas.push(Formula { text: id.to_u32(), root, sheet: sheet.to_u32(), value: cell.EMPTY })
     (b.formulas.len() - 1).to_u32()
@@ -291,6 +297,7 @@ pub fn book.Book.add_formula(mut b: book.Book, text: str, sheet: u64) -> u32 {
 
 /// A formula from a file, read only when something needs it. `like` shares another's text.
 pub fn book.Book.load_formula(mut b: book.Book, text: u32, sheet: u64, dr: i32, dc: i32, value: u64) -> u64 {
+    if volatile_text(b.pool.str(text.to_u64())) { b.volatiles = true }
     b.formulas.push(Formula { text, dr, dc, sheet: sheet.to_u32(), epoch: if value == cell.EMPTY { 0 } else { b.epoch }, value })
     b.formulas.len() - 1
 }
@@ -322,6 +329,7 @@ fn name_root(mut b: book.Book, i: u64) -> u32 {
 /// Defines a name; formulas that already use it start to work. False when it is taken.
 pub fn book.Book.add_name(mut b: book.Book, name: str, text: str) -> bool {
     for n in b.names { if n.0.eq_ignore_ascii_case(name) { return false } }
+    if volatile_text(text) { b.volatiles = true }
     b.names.push((name.clone(), text.clone(), NONE, NONE))
     for i in 0..b.nodes.len() {
         let n = b.nodes[i]
@@ -335,7 +343,7 @@ pub fn book.Book.add_name(mut b: book.Book, name: str, text: str) -> bool {
 /// The text a defined name stands for, after any rows and columns moved.
 pub fn book.Book.name_text(b: book.Book, i: u64) -> str {
     let root = b.names[i].2
-    if root >= BAD { return b.names[i].1.clone() }
+    if root >= BAD || deep(b, root) { return b.names[i].1.clone() }
     let out = ""
     write(b, root, mut out)
     out
@@ -403,10 +411,29 @@ fn write(b: book.Book, i: u32, mut out: str) {
     }
 }
 
+/// True when the tree runs deeper than the writer may go without the stack running out.
+fn deep(b: book.Book, root: u32) -> bool {
+    let stack: Vec<(u32, u32)> = [(root, 0)]
+    while stack.len() > 0 {
+        let top = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if top.1 > MAXWALK { return true }
+        let n = b.nodes[top.0.to_u64()]
+        if n.k == 6 { stack.push((n.a, top.1 + 1)); stack.push((n.b, top.1 + 1)) }
+        else if n.k == 7 || n.k == 8 || n.k == 12 || n.k == 13 { stack.push((n.a, top.1 + 1)) }
+        else if n.k == 9 {
+            let a = n.a
+            while a != NONE { stack.push((a, top.1 + 1)); a = b.nodes[a.to_u64()].next }
+        }
+    }
+    false
+}
+
 /// The text after the equals sign.
 pub fn book.Book.formula_text(mut b: book.Book, i: u64) -> str {
     let root = ready(mut b, i)
-    if root == BAD { return b.pool.str(b.formulas[i].text.to_u64()) }
+    // Bad or too deep to rewrite: keep the text as it came.
+    if root == BAD || deep(b, root) { return b.pool.str(b.formulas[i].text.to_u64()) }
     let out = ""
     write(b, root, mut out)
     out
@@ -509,7 +536,11 @@ fn step_in(mut b: book.Book, i: u64, r: u64, c: u64) -> u64 needs { os.C } {
 
 fn work(mut b: book.Book, i: u64, r: u64, c: u64) -> u64 needs { os.C } {
     let root = ready(mut b, i)
-    if root == BAD { return b.formulas[i].value }
+    if root == BAD {
+        // An unreadable formula keeps the value the file gave it; with none, it shows #NAME? — never blank.
+        if b.formulas[i].value != cell.EMPTY { return b.formulas[i].value }
+        return cell.error(cell.NAME)
+    }
     b.formulas[i].epoch = BUSY
     let was = b.here
     b.here = Spot { r: r.to_u32(), c: c.to_u32() }
@@ -541,13 +572,41 @@ pub fn parse_number(s: str) -> Option<f64> {
     if entry.read(s, "General", 45000.0).val is .Num(x) { .Some(x) } else { .None }
 }
 
+/// Only the text arithmetic coerces: sign, digits, one point, exponent. No commas, dates, currencies.
+pub fn bare_number(s: str) -> Option<f64> {
+    let t = std.text.trim(s)
+    let b: [u8] = t
+    let i: u64 = 0
+    if b.len > 0 && (b[0] == 43 || b[0] == 45) { i = 1 }
+    let digits: u64 = 0
+    let dots: u64 = 0
+    let exp: bool = false
+    let edigits: u64 = 0
+    while i < b.len {
+        let c = b[i]
+        if c >= 48 && c <= 57 { digits += 1; if exp { edigits += 1 } }
+        else if !exp && c == 46 { if dots > 0 { return .None }; dots += 1 }
+        else if !exp && (c == 101 || c == 69) && digits > 0 {
+            exp = true
+            i += 1
+            if i < b.len && (b[i] == 43 || b[i] == 45) { i += 1 }
+            if i >= b.len { return .None }
+            continue
+        }
+        else { return .None }
+        i += 1
+    }
+    if digits == 0 || (exp && edigits == 0) { return .None }
+    .Some(std.num.parse_f64(t) catch { _ => { return .None } })
+}
+
 /// As a number, the way arithmetic wants it; the error code otherwise.
 pub fn to_num(v: cell.Val) -> Result<f64, u8> {
     match v {
         .Num(x) => .Ok(x)
         .Empty => .Ok(0.0)
         .Bool(t) => .Ok(if t { 1.0 } else { 0.0 })
-        .Str(s) => if parse_number(s) is .Some(x) { .Ok(x) } else { .Err(cell.VALUE) }
+        .Str(s) => if bare_number(s) is .Some(x) { .Ok(x) } else { .Err(cell.VALUE) }
         .Err(e) => .Err(e)
     }
 }
@@ -565,8 +624,9 @@ pub fn to_text(v: cell.Val) -> str {
 fn rank_of(v: cell.Val) -> u8 { match v { .Empty => 0, .Num(_) => 1, .Str(_) => 2, .Bool(_) => 3, .Err(_) => 4 } }
 
 /// -1, 0 or 1 in Excel's order: numbers, text without case, booleans. Empty matches 0 and "".
+/// Numbers order exactly, like Excel's `>` and `<`: no fuzz, so `a = b` and `a > b` never both hold.
 pub fn compare(x: cell.Val, y: cell.Val) -> i64 {
-    if x is .Num(a) { if y is .Num(b) { return if near_zero(a - b, a) == 0.0 { 0 } else if a < b { -1 } else if a > b { 1 } else { 0 } } }
+    if x is .Num(a) { if y is .Num(b) { return if a < b { -1 } else if a > b { 1 } else { 0 } } }
     if x is .Str(a) { if y is .Str(b) {
         if a == b { return 0 }
         let p = std.text.lower(a)
@@ -652,15 +712,37 @@ pub fn eval(mut b: book.Book, i: u32) -> V needs { os.C } {
             let q = b.nodes[n.a.to_u64() + 1]
             .Cells(n.s.to_u64(), book.Area { r0: p.a.to_u64(), c0: p.b.to_u64(), r1: q.a.to_u64(), c1: q.b.to_u64() })
         }
-        6 => { let x = eval(mut b, n.a); let y = eval(mut b, n.b); zip(mut b, n.f, x, y) }
-        7 => { let x = eval(mut b, n.a); zip(mut b, 9, x, .One(.Num(-1.0))) }
-        8 => { let x = eval(mut b, n.a); zip(mut b, 10, x, .One(.Num(100.0))) }
+        6 => {
+            if b.walk >= MAXWALK { return err(cell.NAME) }
+            b.walk += 1
+            let x = eval(mut b, n.a); let y = eval(mut b, n.b)
+            b.walk -= 1
+            zip(mut b, n.f, x, y)
+        }
+        7 => {
+            if b.walk >= MAXWALK { return err(cell.NAME) }
+            b.walk += 1
+            let x = eval(mut b, n.a)
+            b.walk -= 1
+            zip(mut b, 9, x, .One(.Num(-1.0)))
+        }
+        8 => {
+            if b.walk >= MAXWALK { return err(cell.NAME) }
+            b.walk += 1
+            let x = eval(mut b, n.a)
+            b.walk -= 1
+            zip(mut b, 10, x, .One(.Num(100.0)))
+        }
         9 => {
             if n.f == 255 { return err(cell.NAME) }
             let args: Vec<u32> = []
             let a = n.a
             while a != NONE { args.push(a); a = b.nodes[a.to_u64()].next }
-            fns.call(mut b, n.f, args)
+            if b.walk >= MAXWALK { return err(cell.NAME) }
+            b.walk += 1
+            let v = fns.call(mut b, n.f, args)
+            b.walk -= 1
+            v
         }
         11 => {
             if n.a == NONE { return err(cell.NAME) }
@@ -671,10 +753,40 @@ pub fn eval(mut b: book.Book, i: u32) -> V needs { os.C } {
             b.depth -= 1
             v
         }
-        12 => eval(mut b, n.a)
-        13 => eval(mut b, n.a)
+        12 => {
+            if b.walk >= MAXWALK { return err(cell.NAME) }
+            b.walk += 1
+            let v = eval(mut b, n.a)
+            b.walk -= 1
+            v
+        }
+        13 => {
+            if b.walk >= MAXWALK { return err(cell.NAME) }
+            b.walk += 1
+            let v = eval(mut b, n.a)
+            b.walk -= 1
+            v
+        }
         _ => .One(.Empty)
     }
 }
 
 pub fn missing(b: book.Book, i: u32) -> bool { b.nodes[i.to_u64()].k == K_MISSING }
+
+test "comparisons order floats exactly, like Excel" {
+    provide { std.Unsafe, os.C } {
+        let b = book.fresh()
+        let at = book.Area { r0: 0, c0: 0, r1: 6, c1: 0 }
+        let cases: [(str, str); 7] = [
+            ("=(0.1+0.2)>0.3", "TRUE"), ("=(0.1+0.2)<0.3", "FALSE"), ("=(0.1+0.2)=0.3", "FALSE"),
+            ("=(0.1+0.2)<>0.3", "TRUE"), ("=(0.1+0.2)>=0.3", "TRUE"), ("=0.3>0.2", "TRUE"), ("=0.3=0.3", "TRUE")
+        ]
+        b.begin(0, at)
+        for i in 0..7u64 { b.enter(0, i, 0, cases[i].0) }
+        b.finish()
+        let bad: Vec<str> = []
+        for i in 0..7u64 { let got = b.show(0, i, 0).text; if got != cases[i].1 { bad.push("${cases[i].0} -> $got want ${cases[i].1}") } }
+        if bad.len() > 0 { let shown = dbg(std.text.join(bad, " | ")) }
+        assert bad.len() == 0
+    }
+}

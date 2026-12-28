@@ -117,6 +117,8 @@ pub struct Book {
     epoch: u32 = 1
     parsed: u64 = 0
     depth: u32 = 0
+    /// How deep the value walk of one formula has nested; the stack is finite.
+    walk: u32 = 0
     need: calc.Spot = calc.Spot { r: 0, c: 0 }
     wants: u32 = 0xffffffff
     /// The cell whose formula is being worked out.
@@ -131,6 +133,8 @@ pub struct Book {
     /// Parts of the file that cannot be kept, for a warning before saving over it.
     lost: Vec<str> = []
     now: f64 = 0.0
+    /// True once some formula or name can read the clock; the clock then keeps them fresh.
+    volatiles: bool = false
     seed: u64 = 0x9e3779b97f4a7c15
 }
 
@@ -141,6 +145,12 @@ pub fn fresh() -> Book {
 }
 
 pub fn Book.lose(mut b: Book, what: str) { if !b.lost.contains(what) { b.lost.push(what.clone()) } }
+
+/// The wall clock moved to `now` (Excel serial days). Formulas that read the clock start over.
+pub fn Book.clock(mut b: Book, now: f64) {
+    b.now = now
+    if b.volatiles { b.epoch += 1 }
+}
 
 /// Last checks after a file was read.
 pub fn Book.settle(mut b: Book) {
@@ -320,16 +330,45 @@ pub fn Sheet.take_col(mut s: Sheet, c: u64, move v: Vec<u64>) {
 // ---- values
 
 /// A field of a delimited file as a value. Text that a number would change stays text.
+/// Numbers keep their display formatting: a percent sign and digit grouping read back.
 pub fn field(raw: [u8]) -> cell.Val {
     if raw.len == 0 { return .Empty }
-    if plain_number(raw) is .Some(x) { return .Num(x) }
+    if shown_number(raw) is .Some(x) { return .Num(x) }
     if raw.len == 4 && (raw == b"TRUE" || raw == b"true" || raw == b"True") { return .Bool(true) }
     if raw.len == 5 && (raw == b"FALSE" || raw == b"false" || raw == b"False") { return .Bool(false) }
     let s = csv.unquote(raw)
-    if raw[0] == 34 { if plain_number(s) is .Some(x) { return .Num(x) } }
+    if raw[0] == 34 { if shown_number(s) is .Some(x) { return .Num(x) } }
     if s.len == 0 { return .Empty }
     .Str(s)
 }
+
+/// A number as the csv writer shows it: digit grouping and a trailing percent sign
+/// come off, and what is left must still be a plain number.
+fn shown_number(raw: [u8]) -> Option<f64> {
+    if plain_number(raw) is .Some(x) { return .Some(x) }
+    if raw.len == 0 || (raw[raw.len - 1] != 37 && !has_comma(raw)) { return .None }
+    let body = if raw[raw.len - 1] == 37 { raw[0..raw.len - 1] } else { raw }
+    let s: Vec<u8> = Vec.with_capacity<u8>(body.len)
+    let i: u64 = 0
+    while i < body.len {
+        let c = body[i]
+        if c == 44 {
+            // Grouping: exactly three digits after each comma.
+            if i + 4 > body.len { return .None }
+            let k = i + 1
+            while k < i + 4 { if body[k] < 48 || body[k] > 57 { return .None }; k += 1 }
+            if i + 4 < body.len && body[i + 4] != 44 && body[i + 4] != 46 { return .None }
+            i += 1
+        } else { s.push(c); i += 1 }
+    }
+    if plain_number(s) is .Some(v) {
+        if raw[raw.len - 1] == 37 { return .Some(v / 100.0) }
+        return .Some(v)
+    }
+    .None
+}
+
+fn has_comma(raw: [u8]) -> bool { for c in raw { if c == 44 { return true } }; false }
 
 pub fn plain_number(raw: [u8]) -> Option<f64> {
     let i: u64 = if raw.len > 0 && raw[0] == 45 { 1 } else { 0 }
@@ -353,6 +392,32 @@ pub fn plain_number(raw: [u8]) -> Option<f64> {
     }
     let x = std.num.parse_f64_bytes(raw) catch { _ => { return .None } }
     if x.is_finite() { .Some(x) } else { .None }
+}
+
+test "formatted numbers read back as numbers" {
+    let cases: Vec<([u8], f64)> = [
+        (b"15%", 0.15), (b"-50%", -0.5), (b"0%", 0.0), (b"12.5%", 0.125)
+        (b"1,234.50", 1234.5), (b"12,345,678", 12345678.0), (b"\"1,234.50\"", 1234.5)
+    ]
+    let bad: Vec<str> = []
+    for c in cases {
+        let v = field(c.0)
+        let ok = false
+        if v is .Num(x) { ok = (x - c.1).abs() < 1e-12 }
+        if !ok { bad.push(std.text.from_utf8_lossy(c.0)) }
+    }
+    let text: Vec<str> = []
+    let texts: Vec<[u8]> = [b"hello", b"1,23", b"%", b"15%%", b"(1,234)"]
+    for t in texts {
+        let got = "?"
+        let v = field(t)
+        if v is .Str(s) { got = s }
+        text.push(got)
+    }
+    let none: Vec<str> = []
+    if bad.len() > 0 { let shown = dbg(std.text.join(bad, " | ")) }
+    assert bad == none
+    assert text == ["hello", "1,23", "%", "15%%", "(1,234)"]
 }
 
 /// The value in a cell, with formulas worked out.
