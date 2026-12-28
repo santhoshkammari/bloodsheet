@@ -45,13 +45,13 @@ experiment with repro file, or dead).
 | c3 | arg() coerces error to -1 | src/fns.blood:625 | silent-wrong | EXPERIMENT VLOOKUP->10; issue #13 |
 | c4 | to_num coerces text Excel rejects | src/calc.blood:550 | silent-wrong | EXPERIMENT 1235, 45351; issue #11 |
 | c5 | near_zero fuzz on all comparisons | src/calc.blood:569 | silent-wrong | EXPERIMENT both directions wrong; issue #12 |
-| c6 | CORREL ignores operand sizes | src/fns.blood:557 | silent-wrong | held |
+| c6 | CORREL ignores operand sizes | src/fns.blood:549 | silent-wrong | EXPERIMENT mismatched -> 1; issue #14 |
 | c7 | TODAY/NOW never refresh idle | src/calc.blood:478 + loop.blood:75 | silent-wrong | code-read; issue #7 |
-| c8 | self-ref defined name -> #NAME? not #CIRC! | src/calc.blood:665 | silent-wrong | held |
+| c8 | self-ref defined name -> #NAME? not #CIRC! | src/calc.blood:665 | cosmetic | SKIPPED: Excel shows 0 + warning, not #CIRC!; not worth filing |
 | c9 | extra args ignored | src/fns.blood:285 | silent-wrong | EXPERIMENT ABS(1,2)=1, MID errors; in issue #11 |
-| c10 | row index past 1048576 accepted | src/calc.blood:106 | silent-wrong | held |
-| e1 | cross-sheet cut wipes undo | edit/act | silent-wrong | held |
-| e2 | cut loses merged ranges | edit/act | silent-wrong | held |
+| c10 | row index past 1048576 accepted | src/calc.blood:105 | silent-wrong | EXPERIMENT A1048577->0; issue #15 |
+| e1 | cross-sheet cut wipes undo | clip.blood:115 | silent-wrong | code-read undo.clear(); issue #16 |
+| e2 | cut loses merged ranges | clip.blood:50 | silent-wrong | code-read: merge carry is copy-only; issue #17 |
 | e3 | date entry clobbers number format | book.blood:528 | silent-wrong | held |
 | e4 | row insert height vs col insert width | book.blood:648 | cosmetic | held |
 | e5 | sort NaN breaks transitivity | calc.blood:89 | silent-wrong | held |
@@ -63,12 +63,25 @@ experiment with repro file, or dead).
 | v3 | parquet field ids off by one -> all empty | parquet.blood:222 | silent-wrong | EXPERIMENT DEAD: pyarrow files (dict+plain, snappy+none) read correctly |
 | v4 | DataPageV2 ignores definition levels | parquet.blood:220 | silent-wrong | held (needs V2 fixture) |
 | v5 | varint 10-byte no overflow check | parquet.blood:11 | silent-wrong | held |
-| v6 | JSON BOM check tests first byte only | json.blood:60 | silent-wrong | held (unreachable for valid JSON) |
+| v6 | JSON BOM check tests first byte only | json.blood:60 | silent-wrong | EXPERIMENT DEAD: BOM json == clean json; valid JSON never starts 0xef |
 | v7 | json parsed twice on open | json.blood:62 | cosmetic | held |
 | v8 | single row > 1 GiB truncated | csv.blood:216 | silent-wrong | held |
 | v9 | block cache uncapped ~8 GiB | csv.blood:205 | crash | held |
 | v10 | phantom row when CSV grows after EOF scan | csv.blood:105 | silent-wrong | held |
 | v11 | jsonl read whole, no size guard | files.blood:68 | crash | held |
+
+| s1 | save past CSV end: File.load starts[] unbounded | csv.blood:209 files.blood:126 | crash | code-read; issue #22 |
+| s2 | csv>xlsx row-limit check pre-scan | xlsx.blood:569 csv.blood:73 | corruption | EXPERIMENT 1.1M rows -> r=1100000, exit 0; issue #18 |
+| s3 | no column-limit check, past XFD | xlsx.blood:569 | corruption | EXPERIMENT 20000 cols -> ACOF, exit 0; issue #18 |
+| s4 | --convert drops non-active sheets silently | modes.blood:34 box.blood:82 | silent-wrong | EXPERIMENT 2-sheet -> 1; issue #19 |
+| s5 | formatted numbers -> text on csv round-trip | files.blood:137 book.blood:323 | silent-wrong | EXPERIMENT 0.15/0% -> "15%" string; issue #20 |
+| s6 | builtin numFmtIds 23-36/50-58 -> General | xlsx.blood:90,160 | cosmetic | held |
+| s7 | border colors flattened to one | xlsx.blood:148,422 | cosmetic | held |
+| s8 | failed rename leaves .part | files.blood:164,172 | cosmetic | EXPERIMENT orphan out.csv.part; issue #21 |
+| s9 | empty kind renders ". files" | files.blood:159 | cosmetic | EXPERIMENT; issue #21 |
+| s10 | bad --convert args -> generic help | modes.blood:34,42 | cosmetic | EXPERIMENT; issue #21 |
+| s11 | Save As rewrites .txt to .xlsx | box.blood:115 | cosmetic | held |
+| s12 | defined names lose localSheetId | xlsx.blood:361,592 | silent-wrong | EXPERIMENT localSheetId dropped; issue #23 |
 
 ## Experiments
 
@@ -81,9 +94,22 @@ experiment with repro file, or dead).
 | v1 | ragged csv --convert | row 5-field -> 2 fields |
 | v2 | u8 vs u16+bom `a"b,c:d` | 4 cells vs 1 cell |
 | v3 | pyarrow parquet dict+plain | reads correct |
+| s2 | make.py 1100000 -> --convert xlsx | exit 0, max r=1100000 |
+| s3 | 20000-col csv -> xlsx | exit 0, max col ACOF |
+| s4 | 2-sheet xlsx --convert csv | only sheet 1, no warning |
+| s5 | 0.15 "0%" -> csv -> reopen | string "15%" |
+| s8 | rename target = existing dir | exit 1 + orphan .part |
+| c6 | CORREL(A1:A3,B1:B2) | 1 (Excel #N/A) |
+| c10 | =A1048577 | 0 (Excel #REF!) |
+| c8 | LOOP=LOOP+1, =LOOP*2 | #NAME? (Excel 0+warn) — skipped |
+| v6 | BOM vs clean json | identical — dead |
 
 ## Issues filed
 
 #1 ods empty formula-string panic · #2 ods row-outside-table panic · #3 ods bad date-value ·
 #4 xlsb/xls binary reader panic cluster · #5 xlsx pre-1900 t="d" text · #6 long formula
-blank · #7 TODAY/NOW stale · #8 ragged CSV data loss · #9 UTF-16 quote swallow
+blank · #7 TODAY/NOW stale · #8 ragged CSV data loss · #9 UTF-16 quote swallow ·
+#10 TEXTJOIN error separator · #11 coercion + arity · #12 comparison fuzz · #13 arg() -1 ·
+#14 CORREL sizes · #15 row past limit · #16 cross-sheet cut wipes undo · #17 cut leaves
+merges · #18 xlsx row/col limits · #19 --convert drops sheets · #20 percent round-trip ·
+#21 save/convert message polish · #22 save-past-CSV-end panic · #23 defined-name scope
