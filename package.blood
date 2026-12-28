@@ -5,5 +5,5 @@ Package {
     src: "src"
     entry: "bloodsheet.main"
     deps: [Dep { name: "zip", source: .Blood }, Dep { name: "snappy", source: .Blood }, Dep { name: "lz4", source: .Blood }]
-    ffi: Ffi { symbols: ["socket", "connect", "read", "write", "poll", "open", "close", "pread", "shmget", "shmat", "shmdt", "shmctl", "memcpy", "madvise", "creat", "fsync"] }
+    ffi: Ffi { symbols: ["socket", "socketpair", "connect", "read", "write", "poll", "open", "close", "pread", "shmget", "shmat", "shmdt", "shmctl", "memcpy", "madvise", "creat", "fsync", "fcntl"] }
 }

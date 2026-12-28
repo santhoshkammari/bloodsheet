@@ -6,7 +6,11 @@ pub extern service C {
     fn connect(fd: i32, @ptr addr: [u8], n: u32) -> i32 = "connect"
     fn read(fd: i32, mut b: [u8]) -> i64 = "read"
     fn write(fd: i32, b: [u8]) -> i64 = "write"
+    fn read_e(fd: i32, mut b: [u8]) -> i64 fails { std.os.Errno } = "read"
+    fn write_e(fd: i32, b: [u8]) -> i64 fails { std.os.Errno } = "write"
     fn poll(@ptr mut fds: [u8], n: u64, ms: i32) -> i32 = "poll"
+    fn socketpair(domain: i32, kind: i32, proto: i32, mut fds: [i32]) -> i32 = "socketpair"
+    fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32 = "fcntl"
     fn open(path: std.ffi.CStr, flags: i32) -> i32 = "open"
     fn creat(path: std.ffi.CStr, mode: u32) -> i32 = "creat"
     fn fsync(fd: i32) -> i32 = "fsync"
@@ -57,13 +61,47 @@ pub fn create(path: str, mode: u32) -> i32 needs { C } {
     }
 }
 
-/// Writes everything; false when the disk is full or gone.
+/// Writes everything; false when the disk is full or gone. Signals and a momentarily full
+/// buffer are retried, so a passing SIGWINCH no longer reads as a dead device.
 pub fn write_all(fd: i32, b: [u8]) -> bool needs { C } {
     let at: u64 = 0
-    while at < b.len {
-        let k = C.write(fd, b[at..b.len])
-        if k <= 0 { return false }
-        at += k.to_u64()
+    match write_out(fd, b, mut at, RETRIES) {
+        .Done => true,
+        _ => false
     }
-    true
+}
+
+/// How often a transient socket error (a signal, a full buffer) is retried before giving up.
+pub const RETRIES: u64 = 256
+
+/// True when `code` is a transient condition worth another try: a signal arrived, or the
+/// buffer is full. Everything else is a real error.
+pub fn transient(code: i32) -> bool { code == std.os.EINTR || code == std.os.EAGAIN }
+
+/// What one read or write did once its errno is read: progress, or why it stopped.
+pub enum Step { Done, Got(u64), Again, Eof, Dead }
+
+/// Reads once into `b`; a signal or an empty non-blocking buffer is `.Again`, not a failure.
+pub fn read_in(fd: i32, mut b: [u8]) -> Step needs { C } {
+    let k: i64 = try { let v = C.read_e(fd, mut b)?; v } catch { std.os.Errno { code } => if transient(code) { -2i64 } else { -1i64 } }
+    if k > 0 { return .Got(k.to_u64()) }
+    if k == 0 { return .Eof }
+    if k == -2 { return .Again }
+    .Dead
+}
+
+/// Writes `b[at..]`, retrying transient errors up to `tries` times; `at` keeps what is unsent.
+pub fn write_out(fd: i32, b: [u8], mut at: u64, tries: u64) -> Step needs { C } {
+    let left: u64 = tries
+    while at < b.len {
+        let k: i64 = try { let v = C.write_e(fd, b[at..b.len])?; v } catch { std.os.Errno { code } => if transient(code) { -2i64 } else { -1i64 } }
+        if k > 0 { at += k.to_u64(); continue }
+        if k == -2 {
+            if left == 0 { return .Again }
+            left -= 1
+            continue
+        }
+        return .Dead
+    }
+    .Done
 }

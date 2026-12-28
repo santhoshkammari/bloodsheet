@@ -95,10 +95,13 @@ fn read_full(fd: i32, mut b: Vec<u8>, n: u64) -> bool needs { os.C } {
     let from = b.len()
     b.resize_u8(from + n, 0)
     let got: u64 = 0
+    let tries: u64 = os.RETRIES
     while got < n {
-        let k = os.C.read(fd, mut b.slice_mut(from + got, from + n))
-        if k <= 0 { return false }
-        got += k.to_u64()
+        match os.read_in(fd, mut b.slice_mut(from + got, from + n)) {
+            .Got(k) => { got += k },
+            .Again => { tries -= 1; if tries == 0 { return false } },
+            _ => return false
+        }
     }
     true
 }
@@ -164,13 +167,11 @@ fn Window.req(mut x: Window, op: u8, arg: u8, len: u64) {
 fn Window.words(mut x: Window, ws: [u32]) { for w in ws { x.out.push_u32_le(w) } }
 
 pub fn Window.flush(mut x: Window) needs { os.C } {
+    // Unsent bytes stay in x.out: a request lost to a signal or a full buffer goes out with
+    // the next flush instead of desyncing the conversation with the server.
     let at: u64 = 0
-    while at < x.out.len() {
-        let k = os.C.write(x.fd, x.out.view_of()[at..x.out.len()])
-        if k <= 0 { break }
-        at += k.to_u64()
-    }
-    x.out.clear()
+    let _ = os.write_out(x.fd, x.out.view_of(), mut at, os.RETRIES)
+    if at >= x.out.len() { x.out.clear() } else if at > 0 { x.out = x.out[at..x.out.len()].to_vec() }
 }
 
 fn Window.id(mut x: Window) -> u32 {
@@ -199,13 +200,16 @@ fn Window.packet(mut x: Window) -> Vec<u8> needs { os.C } fails { NoDisplay } {
 }
 
 fn Window.fill(mut x: Window, want: u64) needs { os.C } fails { NoDisplay } {
+    let tries: u64 = os.RETRIES
     while x.inbox.len() < want {
         let at = x.inbox.len()
         let room = std.num.max(want - at, 16384)
         x.inbox.resize_u8(at + room, 0)
-        let k = os.C.read(x.fd, mut x.inbox.slice_mut(at, at + room))
-        x.inbox.truncate(at + std.num.max(k, 0).to_u64())
-        if k <= 0 { fail NoDisplay { why: "the X server closed the connection" } }
+        match os.read_in(x.fd, mut x.inbox.slice_mut(at, at + room)) {
+            .Got(k) => { x.inbox.truncate(at + k) },
+            .Again => { tries -= 1; if tries == 0 { fail NoDisplay { why: "the X server would not answer" } } },
+            _ => fail NoDisplay { why: "the X server closed the connection" }
+        }
     }
 }
 
@@ -525,5 +529,50 @@ pub fn Window.next(mut x: Window, ms: i32) -> Option<Event> needs { os.C } fails
         let p = x.packet()?
         x.take(p)
         x.flush()
+    }
+}
+
+test "transient tells a signal or full buffer from a dead socket" {
+    assert os.transient(std.os.EINTR)
+    assert os.transient(std.os.EAGAIN)
+    assert !os.transient(std.os.EPIPE)
+    assert !os.transient(std.os.ECONNRESET)
+    assert !os.transient(0)
+}
+
+/// A non-blocking socketpair, so a write that cannot fit comes back EAGAIN instead of blocking.
+fn sock_pair() -> (i32, i32) needs { os.C } {
+    let fds: Vec<i32> = [0, 0]
+    let _ = os.C.socketpair(1, 1, 0, mut fds.slice_mut(0, 2))
+    let _ = os.C.fcntl(fds[0], 4, 2048)
+    let _ = os.C.fcntl(fds[1], 4, 2048)
+    (fds[0], fds[1])
+}
+
+test "flush keeps the bytes the socket would not take" {
+    provide { std.Unsafe, os.C } {
+        let (mine, theirs) = sock_pair()
+        // Fill the kernel buffer from the outside, so every flush write meets a full socket.
+        let bulk: Vec<u8> = []
+        bulk.resize_u8(1 << 20, 7)
+        while os.C.write(mine, bulk.view_of()) > 0 {}
+        let w = Window { fd: mine, base: 0, root: 0, visual: 0, depth: 0, screen_w: 0, screen_h: 0, max_req: 0, min_code: 0, max_code: 0, w: 0, h: 0, out: bulk.clone() }
+        let want = w.out.len()
+        w.flush()
+        // The old code cleared x.out here and dropped the request; the bytes must survive.
+        assert w.out.len() == want
+        let _ = os.C.close(theirs)
+    }
+}
+
+test "read_in names a closed socket EOF and an empty non-blocking socket retry" {
+    provide { std.Unsafe, os.C } {
+        let (mine, theirs) = sock_pair()
+        let b: Vec<u8> = [0, 0, 0, 0]
+        // Nothing sent and the socket is non-blocking: EAGAIN, i.e. retry, not EOF.
+        assert os.read_in(mine, mut b.slice_mut(0, 4)) is os.Step.Again
+        let _ = os.C.close(theirs)
+        // The peer is gone: a real end of file.
+        assert os.read_in(mine, mut b.slice_mut(0, 4)) is os.Step.Eof
     }
 }
