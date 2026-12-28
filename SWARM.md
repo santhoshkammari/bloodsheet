@@ -41,14 +41,14 @@ experiment with repro file, or dead).
 | x9 | xlsx t="d" pre-1900 ISO date -> text | src/xlsx.blood:253 | silent-wrong | code-read; issue #5 |
 | x10 | tint/ht/indent to_u8/u16/u32 wrap | src/xlsx.blood:57 | cosmetic | code-read; held (cosmetic) |
 | c1 | deep operator chain stack overflow | src/calc.blood:655 | crash | EXPERIMENT DEAD: 4k terms ok, 8k+ blank, no crash; replaced by issue #6 |
-| c2 | TEXTJOIN swallows separator error | src/fns.blood:509 | silent-wrong | held (unverified) |
-| c3 | arg() coerces error to -1 | src/fns.blood:625 | silent-wrong | held |
-| c4 | to_num coerces text Excel rejects | src/calc.blood:550 | silent-wrong | held |
-| c5 | near_zero fuzz on all comparisons | src/calc.blood:569 | silent-wrong | held |
+| c2 | TEXTJOIN swallows separator error | src/fns.blood:509 | silent-wrong | EXPERIMENT a#DIV/0!b; issue #10 |
+| c3 | arg() coerces error to -1 | src/fns.blood:625 | silent-wrong | EXPERIMENT VLOOKUP->10; issue #13 |
+| c4 | to_num coerces text Excel rejects | src/calc.blood:550 | silent-wrong | EXPERIMENT 1235, 45351; issue #11 |
+| c5 | near_zero fuzz on all comparisons | src/calc.blood:569 | silent-wrong | EXPERIMENT both directions wrong; issue #12 |
 | c6 | CORREL ignores operand sizes | src/fns.blood:557 | silent-wrong | held |
 | c7 | TODAY/NOW never refresh idle | src/calc.blood:478 + loop.blood:75 | silent-wrong | code-read; issue #7 |
 | c8 | self-ref defined name -> #NAME? not #CIRC! | src/calc.blood:665 | silent-wrong | held |
-| c9 | extra args ignored | src/fns.blood:285 | silent-wrong | held |
+| c9 | extra args ignored | src/fns.blood:285 | silent-wrong | EXPERIMENT ABS(1,2)=1, MID errors; in issue #11 |
 | c10 | row index past 1048576 accepted | src/calc.blood:106 | silent-wrong | held |
 | e1 | cross-sheet cut wipes undo | edit/act | silent-wrong | held |
 | e2 | cut loses merged ranges | edit/act | silent-wrong | held |
