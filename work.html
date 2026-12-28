@@ -1,0 +1,52 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>bloodsheet — how the work flows</title>
+<style>
+:root{--g:#107c41;--ink:#1b1b1b;--mut:#616161;--line:#e1e1e1;--bg:#f5f5f5}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Carlito,Calibri,system-ui,sans-serif}
+header{background:var(--g);color:#fff;padding:20px 16px}h1{margin:0;font-size:26px}header p{margin:6px 0 0}
+main{max-width:1100px;margin:auto;padding:12px;display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+section{background:#fff;border:1px solid var(--line);border-radius:6px;padding:14px 16px}h2{margin:0 0 8px;font-size:18px;color:var(--g)}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:5px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+ul,ol{margin:0;padding-left:20px}.m{color:var(--mut)}.w{grid-column:1/-1}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch}
+.node{flex:1 1 120px;border:1px solid var(--line);border-left:4px solid var(--g);border-radius:6px;padding:8px 10px;background:#fbfbfb}
+.node b{display:block;font-size:14px}.node span{color:var(--mut);font-size:13px}
+.node.you{border-left-color:#1b1b1b;background:#f0f0f0}
+.arr{align-self:center;color:var(--mut);font-size:18px;flex:none}
+.num{font-weight:700;color:var(--g)}
+@media(max-width:600px){.arr{display:none}.node{flex:1 1 100%}}
+</style>
+<header><h1>bloodsheet — how the work flows</h1><p>One wish from you, a fleet of agents in the middle, one merge decision at the end.</p></header>
+<main>
+<section class="w"><h2>The flow</h2>
+<div class="flow">
+<div class="node you"><b>You — the wish</b><span>One sentence. No plan to approve, no traces to read.</span></div><div class="arr">→</div>
+<div class="node"><b>Task</b><span>Goal, done-check and units written down before any code.</span></div><div class="arr">→</div>
+<div class="node"><b>Agents</b><span>One worktree and branch per unit; free models do the hands-on work, up to four at once.</span></div><div class="arr">→</div>
+<div class="node"><b>PRs</b><span>Each carries a red→green regression test and passes check / test / build.</span></div><div class="arr">→</div>
+<div class="node"><b>Verify</b><span>A worker's "done" is a claim; the verify command and the suite decide.</span></div><div class="arr">→</div>
+<div class="node you"><b>You — the merge</b><span>Review the card, approve or send it back. Agents never merge.</span></div>
+</div>
+<p class="m" style="margin:10px 0 0">You touch a task twice: at the start (the wish) and at the end (merge or reject). Everything between is agents, gates and a written record.</p></section>
+<section class="w"><h2>Tonight, for real — release 0.3.0</h2>
+<table><tr><th>Step<th>What happened<th>Number
+<tr><td>Audit<th>Reviewer agents read the code four at a time, read-only; every claim carried a file and a repro<th>37 confirmed bugs
+<tr><td>Issues<th>Each bug filed as its own issue, with the evidence<th>#1–#37
+<tr><td>Work<th>One worker per issue on its own branch; conflicts with other merges resolved by hand<th>37 PRs (#38–#74)
+<tr><td>Gates<th>check, test, build and the UI suite re-run after every single merge<th>83 tests, 8 UI scenarios
+<tr><td>Speed<th>Start-up never regressed against the 5.76 ms baseline, measured under load<th>5.81 ms
+<tr><td>Release<th>Tag, .deb, tarball and SHA256SUMS published; installed system-wide<th>v0.3.0
+</table></section>
+<section><h2>Rules that keep it honest</h2><ul>
+<li>Agents never merge or close a PR — only you do</li>
+<li>Every fix lands with a test that was red before the fix and green after</li>
+<li>Small commits, one unit per branch, no AI attribution in history</li>
+<li>Numbers in the README are measured, never typed in by hand</li>
+<li>A failure is handled silently — taken over or retried once, never forwarded as plumbing</li></ul></section>
+<section><h2>Why it runs without you</h2>
+<table><tr><th>Part<th>Job
+<tr><td>Skill<th>The brain: how to split, spawn, verify and report
+<tr><td>Automation<th>The heartbeat: wakes the coordinator on a timer so rounds keep coming
+<tr><td>Task file<th>The memory: goal, done-check, units, decisions and status live in git, not in a chat
+</table>
+<p class="m" style="margin:10px 0 0">Losing context costs nothing — the file has the state. The coordinator runs on a server, so the work keeps going while your laptop sleeps.</p></section>
+</main></html>
