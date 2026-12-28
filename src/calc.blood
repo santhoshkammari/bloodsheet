@@ -541,13 +541,41 @@ pub fn parse_number(s: str) -> Option<f64> {
     if entry.read(s, "General", 45000.0).val is .Num(x) { .Some(x) } else { .None }
 }
 
+/// Only the text arithmetic coerces: sign, digits, one point, exponent. No commas, dates, currencies.
+pub fn bare_number(s: str) -> Option<f64> {
+    let t = std.text.trim(s)
+    let b: [u8] = t
+    let i: u64 = 0
+    if b.len > 0 && (b[0] == 43 || b[0] == 45) { i = 1 }
+    let digits: u64 = 0
+    let dots: u64 = 0
+    let exp: bool = false
+    let edigits: u64 = 0
+    while i < b.len {
+        let c = b[i]
+        if c >= 48 && c <= 57 { digits += 1; if exp { edigits += 1 } }
+        else if !exp && c == 46 { if dots > 0 { return .None }; dots += 1 }
+        else if !exp && (c == 101 || c == 69) && digits > 0 {
+            exp = true
+            i += 1
+            if i < b.len && (b[i] == 43 || b[i] == 45) { i += 1 }
+            if i >= b.len { return .None }
+            continue
+        }
+        else { return .None }
+        i += 1
+    }
+    if digits == 0 || (exp && edigits == 0) { return .None }
+    .Some(std.num.parse_f64(t) catch { _ => { return .None } })
+}
+
 /// As a number, the way arithmetic wants it; the error code otherwise.
 pub fn to_num(v: cell.Val) -> Result<f64, u8> {
     match v {
         .Num(x) => .Ok(x)
         .Empty => .Ok(0.0)
         .Bool(t) => .Ok(if t { 1.0 } else { 0.0 })
-        .Str(s) => if parse_number(s) is .Some(x) { .Ok(x) } else { .Err(cell.VALUE) }
+        .Str(s) => if bare_number(s) is .Some(x) { .Ok(x) } else { .Err(cell.VALUE) }
         .Err(e) => .Err(e)
     }
 }

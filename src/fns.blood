@@ -636,6 +636,18 @@ fn truthy(v: cell.Val) -> Result<bool, u8> {
 
 fn simple(mut b: book.Book, f: u8, v: Vec<cell.Val>) -> calc.V {
     let n = v.len()
+    // Excel rejects a call that passes more arguments than the function takes.
+    let most: u64 = match f {
+        71 | 76 | 113 | 114 | 128 => 0
+        36 | 42 | 43 | 44 | 45 | 46 | 47 | 58 | 62 | 66 | 67 | 68 | 70 | 72 | 78 | 79 | 80 | 81 | 82 | 83 | 85 | 86 | 87 | 90 | 91 | 98 | 99 | 100 | 101 | 102 | 109 | 111 | 112 | 117 | 118 | 119 | 120 | 121 | 122 | 126 | 136 | 137 => 1
+        59 | 60 | 61 | 63 | 64 | 65 | 69 | 75 | 77 | 84 | 95 | 96 | 105 | 106 | 107 | 108 | 110 | 123 | 124 | 125 | 127 | 141 => 2
+        73 | 74 | 97 | 115 | 116 | 138 => 3
+        103 | 104 => 4
+        129 | 130 | 131 | 132 => 5
+        135 => 6
+        _ => 255
+    }
+    if n > most { return calc.err(cell.VALUE) }
     // Functions that look at the value itself.
     if f >= 42 && f <= 47 {
         if n == 0 { return calc.err(cell.VALUE) }
@@ -733,7 +745,7 @@ fn simple(mut b: book.Book, f: u8, v: Vec<cell.Val>) -> calc.V {
                 let code = calc.to_text(v[1])
                 match calc.to_num(v[0]) { .Ok(x) => calc.text(numfmt.format(x, code).text.clone()), .Err(_) => calc.text(numfmt.text(s, code)) }
             }
-            109 => if calc.to_num(v[0]) is .Ok(x) { calc.num(x) } else { calc.err(cell.VALUE) }
+            109 => if v[0] is .Num(x) { calc.num(x) } else if calc.parse_number(calc.to_text(v[0])) is .Some(x) { calc.num(x) } else { calc.err(cell.VALUE) }
             110 => if n < 2 { calc.err(cell.VALUE) } else { calc.truth(s == calc.to_text(v[1])) }
             111 => {
                 let c = calc.parse_number(s) ?? 0.0
@@ -898,6 +910,25 @@ test "formulas" {
             ("=LEFT(\"héllo\",2)", "hé"), ("=MID(\"abcdef\",2,3)", "bcd"), ("=RIGHT(\"abc\",2)", "bc"), ("=LEN(\"héllo\")", "5"), ("=PROPER(\"john o'neil\")", "John O'Neil"), ("=SUBSTITUTE(\"a-b-c\",\"-\",\"+\",2)", "a-b+c"), ("=SEARCH(\"L?o\",\"hello\")", "3"), ("=TEXT(0.256,\"0.0%\")", "25.6%")
             ("=TEXTJOIN(\",\",TRUE,A1:A5)", "north,South,north,east"), ("=YEAR(DATE(2024,2,29))", "2024"), ("=DAY(EOMONTH(DATE(2024,1,15),1))", "29"), ("=WEEKDAY(DATE(2024,2,29))", "5"), ("=ROUND(PMT(0.05/12,360,200000),2)", "-1073.64"), ("=ROW()", "51"), ("=NOPE(1)", "#NAME?"), ("=SUM(", "?")
             ("=1=1", "TRUE"), ("=\"a\"=\"A\"", "TRUE"), ("=F51", "#CIRC!"), ("=RANK(20,B1:B5)", "4"), ("=NETWORKDAYS(DATE(2024,2,26),DATE(2024,3,3))", "5"), ("=CEILING(0.3,0.1)", "0.3")
+        ]
+        let bad: Vec<str> = []
+        for c in cases { let got = say(mut b, c.0); if got != c.1 { bad.push("${c.0} -> $got want ${c.1}") } }
+        if bad.len() > 0 { let shown = dbg(std.text.join(bad, " | ")) }
+        assert bad.len() == 0
+    }
+}
+
+test "arithmetic rejects text Excel rejects, fixed functions reject extra args" {
+    provide { std.Unsafe, os.C } {
+        let b = book.fresh()
+        b.begin(0, book.Area { r0: 0, c0: 0, r1: 4, c1: 2 })
+        let rows: [(str, str, str); 5] = [("north", "10", "1"), ("South", "20", "2"), ("north", "30", "3"), ("east", "40", "4"), ("", "50", "x")]
+        for i in 0..5u64 { b.enter(0, i, 0, rows[i].0); b.enter(0, i, 1, rows[i].1); b.enter(0, i, 2, rows[i].2) }
+        b.finish()
+        let cases: [(str, str); 9] = [
+            ("=\"1,234\"+1", "#VALUE!"), ("=\"2/29/2024\"+0", "#VALUE!"), ("=\"12 monkeys\"+1", "#VALUE!"),
+            ("=\"5\"+1", "6"), ("=VALUE(\"1,234\")", "1234"), ("=DATEVALUE(\"2/29/2024\")", "45351"),
+            ("=ABS(1,2)", "#VALUE!"), ("=MID(\"abcdef\",2)", "#VALUE!"), ("=ROUND(2.675,2,3)", "#VALUE!")
         ]
         let bad: Vec<str> = []
         for c in cases { let got = say(mut b, c.0); if got != c.1 { bad.push("${c.0} -> $got want ${c.1}") } }
