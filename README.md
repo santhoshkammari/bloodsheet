@@ -13,7 +13,7 @@
 
 <p align="center">A native Linux spreadsheet in one small binary — no Electron, no toolkit, no GPU.</p>
 
-![Time to ready and memory in use: Bloodsheet vs Gnumeric and LibreOffice on the same laptop](docs/bench.png)
+![Speed and memory: Bloodsheet vs Gnumeric and LibreOffice Calc on four workloads — empty window, 1,000-row xlsx, 100,000-row CSV, 1,000,000-row CSV — plus conversion and installed size](docs/bench.png)
 
 <p align="center">
   <img src="docs/look-sheet.png" width="31%" alt="The sheet: ribbon, formula bar, live formulas">
@@ -21,6 +21,10 @@
   <img src="docs/look-suggest.png" width="31%" alt="Function suggestions while typing">
 </p>
 
-<p align="center">Also: 6 ms to an empty window · 8 ms to a 1,000,000-row CSV · a 10,000,000-row CSV edited and saved at 12 MB.</p>
+<p align="center">Also: 6 ms to an empty window · 8 ms to a 1,000,000-row CSV · a 10,000,000-row CSV edited and saved at 12 MB · converts a 1,000-row xlsx in 5 ms · installs at 2.4 MB.</p>
 
-**Install** — `sudo dpkg -i bloodsheet_0.3.0_amd64.deb` from [releases](https://github.com/santhoshkammari/bloodsheet/releases), or the tarball, or `git clone` + `./install.sh`. Opens xlsx, xlsb, xls, ods, csv, tsv, json, jsonl, parquet; saves xlsx, csv, tsv.
+**Install** — one line for the latest release:
+
+    curl -fsSL https://raw.githubusercontent.com/santhoshkammari/bloodsheet/main/curl-install.sh | sh
+
+Checksum-verified; installs system-wide with sudo when possible, otherwise into `~/.local`. Or `sudo dpkg -i bloodsheet_0.3.0_amd64.deb` from [releases](https://github.com/santhoshkammari/bloodsheet/releases), the tarball, or `git clone` + `./install.sh`. Opens xlsx, xlsb, xls, ods, csv, tsv, json, jsonl, parquet; saves xlsx, csv, tsv.
