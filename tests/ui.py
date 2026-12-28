@@ -77,6 +77,21 @@ def clipboard(a, t):
     w = save_as(a, t + "/clip.xlsx").active
     same([w["D1"].value, w["E3"].value, w["D8"].value, w["E8"].value, w["A5"].value], ["Name", 1.5, "Date", 2, None]); same([w["G1"].value, w["H1"].value, w["G2"].value, w["H2"].value], ["x", 1234, "y", 5])
 
+def grab(a, t):
+    # A drag holds the pointer grab: while held, the pointer is confined to the window;
+    # the release lets it go. Shrunk to 500px so the pointer can leave the window
+    # (staying inside the 700px screen, which is all the default Xvfb gives us).
+    wid = os.popen(f"DISPLAY={a.d} xdotool search --name Bloodsheet 2>/dev/null").read().split("\n")[0]
+    os.system(f"DISPLAY={a.d} xdotool windowsize {wid} 1366 500"); time.sleep(.4)
+    table(a)
+    a.do("mousemove", 108, 170); a.do("mousedown", 1); a.do("mousemove", 155, 210)
+    a.do("mousemove", 155, 650)   # below the 500px window, still on the 700px screen
+    held = int(os.popen(f"DISPLAY={a.d} xdotool getmouselocation 2>/dev/null").read().split("y:")[1].split(" ")[0])
+    a.do("mouseup", 1); a.do("mousemove", 155, 650)
+    free = int(os.popen(f"DISPLAY={a.d} xdotool getmouselocation 2>/dev/null").read().split("y:")[1].split(" ")[0])
+    a.shot(f"{SHOTS}/grab.png")
+    same(held < 500, True); same(free, 650)
+
 def finding(a, t):
     table(a); a.goto("A1"); a.key("ctrl+f"); a.type("p"); a.key("Return"); a.shot(f"{SHOTS}/find.png"); a.key("Return"); a.key("Escape")
     a.key("ctrl+h"); a.key("ctrl+a"); a.type("e"); a.key("Tab"); a.type("EE"); a.shot(f"{SHOTS}/replace.png")
@@ -115,6 +130,6 @@ def run(job):
     return f.__name__, ok, why
 
 if __name__ == "__main__":
-    with ProcessPoolExecutor(6) as ex: res = list(ex.map(run, enumerate([typing, looks, structure, sorting, clipboard, finding, intl])))
+    with ProcessPoolExecutor(6) as ex: res = list(ex.map(run, enumerate([typing, looks, structure, sorting, clipboard, grab, finding, intl])))
     for n, ok, why in res: print("ok  " if ok else "FAIL", n, why)
     sys.exit(not all(r[1] for r in res))

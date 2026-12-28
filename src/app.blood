@@ -115,7 +115,8 @@ pub struct App {
     hunt: Option<Hunt> = .None
     match_case: bool = false
     whole: bool = false
-    values: Vec<(str, bool)> = []
+    /// Filter list entries: (stored-value key, display label, ticked)
+    values: Vec<(str, str, bool)> = []
     last_fill: u32 = 0xffff00
     last_color: u32 = 0xff0000
     last_border: u64 = 1
@@ -126,6 +127,8 @@ pub struct App {
     // What the event loop does for the window after an event.
     pointer: u8 = 0
     offer: Option<str> = .None
+    /// The most bytes another app can take from a copy: the X connection's request size (0 until known).
+    clip_cap: u64 = 0
     ask_paste: bool = false
     paste_how: Cmd = .Paste
     quit: bool = false
