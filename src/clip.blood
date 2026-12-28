@@ -47,7 +47,7 @@ pub fn App.paste_own(mut a: App, k: Clip, how: Cmd) needs { os.C, std.sys.Fs } {
         cells.push((v, a.b.sheets[k.sheet].look(r, c)))
     } }
     a.b.begin(sh, to)
-    if k.cut { a.move_cells(k, to, cells); return }
+    if k.cut { a.move_cells(k, to, cells, how); return }
     let r = to.r0
     while r <= to.r1 {
         let i = (r - to.r0) % h
@@ -87,7 +87,7 @@ fn App.unmerge(mut a: App, sh: u64, z: book.Area) {
 }
 
 /// Moves cut cells; formulas keep reading the same cells and references to them follow.
-fn App.move_cells(mut a: App, k: Clip, to: book.Area, cells: Vec<(u64, u16)>) needs { os.C, std.sys.Fs } {
+fn App.move_cells(mut a: App, k: Clip, to: book.Area, cells: Vec<(u64, u16)>, how: Cmd) needs { os.C, std.sys.Fs } {
     let sh = a.b.active
     let w = k.a.c1 - k.a.c0 + 1
     // One undo step covers one sheet, so a move between sheets cannot be taken back as a whole.
@@ -105,6 +105,24 @@ fn App.move_cells(mut a: App, k: Clip, to: book.Area, cells: Vec<(u64, u16)>) ne
         }
         a.b.put(sh, r, c, v)
         a.b.put_look(sh, r, c, cells[i].1)
+    }
+    if how != .PasteValues {
+        // Merged cells come along, as they do on a copy; they leave the source behind.
+        let new: Vec<book.Area> = []
+        let keep: Vec<book.Area> = []
+        for m in a.b.sheets[k.sheet].shape.merges {
+            if m.r0 < k.a.r0 || m.r1 > k.a.r1 || m.c0 < k.a.c0 || m.c1 > k.a.c1 { keep.push(m); continue }
+            let (y, x) = (to.r0 + m.r0 - k.a.r0, to.c0 + m.c0 - k.a.c0)
+            new.push(book.Area { r0: y, c0: x, r1: y + m.r1 - m.r0, c1: x + m.c1 - m.c0 })
+        }
+        if same {
+            a.b.keep_shape(sh)
+            a.b.sheets[sh].shape.merges = move keep
+            if new.len() > 0 { a.unmerge(sh, to); a.b.sheets[sh].shape.merges.append_copy(new) }
+        } else if new.len() > 0 {
+            a.b.sheets[k.sheet].shape.merges = move keep
+            a.b.keep_shape(sh); a.unmerge(sh, to); a.b.sheets[sh].shape.merges.append_copy(new)
+        }
     }
     a.b.move_refs(k.sheet, k.a, sh, to.r0.to_i64() - k.a.r0.to_i64(), to.c0.to_i64() - k.a.c0.to_i64())
     a.done()
@@ -307,5 +325,28 @@ test "copying, moving and filling" {
         a.paste_text("x\t\"two\nlines\"\r\n5%\t=1+1\n")
         assert a.b.show(0, 30, 1).text == "two\nlines" && a.b.show(0, 31, 0).text == "5%" && a.b.show(0, 31, 1).text == "2"
         assert a.sel.r1 == 31 && a.sel.c1 == 1
+    }
+}
+
+test "cut moves merged ranges" {
+    provide { std.Unsafe, os.C, std.sys.Host } {
+        let a = App.new(Pen { c: gfx.Canvas.new(1366, 700) }, book.fresh())
+        a.layout()
+        assert a.b.enter(0, 0, 0, "1") && a.b.enter(0, 1, 1, "2")
+        a.b.keep_shape(0)
+        a.b.sheets[0].shape.merges.push(book.Area { r0: 0, c0: 0, r1: 1, c1: 1 })
+        a.select(0, 0, 1, 1)
+        a.copy_cells(true)
+        a.go(5, 5)
+        let k = std.mem.take(mut a.clip) ?? Clip { sheet: 9, a: a.sel, cut: false }
+        a.paste_own(k, .Paste)
+        assert a.b.show(0, 5, 5).text == "1" && a.b.show(0, 6, 6).text == "2"
+        let moved = false
+        let left = false
+        for m in a.b.sheets[0].shape.merges {
+            if m.r0 == 5 && m.c0 == 5 && m.r1 == 6 && m.c1 == 6 { moved = true }
+            if m.r0 == 0 && m.c0 == 0 { left = true }
+        }
+        assert moved && !left
     }
 }
