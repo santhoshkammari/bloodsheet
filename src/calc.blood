@@ -330,7 +330,7 @@ fn name_root(mut b: book.Book, i: u64) -> u32 {
 pub fn book.Book.add_name(mut b: book.Book, name: str, text: str) -> bool {
     for n in b.names { if n.0.eq_ignore_ascii_case(name) { return false } }
     if volatile_text(text) { b.volatiles = true }
-    b.names.push((name.clone(), text.clone(), NONE))
+    b.names.push((name.clone(), text.clone(), NONE, NONE))
     for i in 0..b.nodes.len() {
         let n = b.nodes[i]
         if n.k == K_NAME && n.a == NONE && b.pool.str(n.b.to_u64()).eq_ignore_ascii_case(name) { b.nodes[i].a = (b.names.len() - 1).to_u32() }

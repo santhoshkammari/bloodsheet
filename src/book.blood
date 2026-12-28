@@ -113,7 +113,7 @@ pub struct Book {
     fonts: Vec<str> = ["Calibri"]
     nodes: Vec<calc.Node> = []
     formulas: Vec<calc.Formula> = []
-    names: Vec<(str, str, u32)> = []
+    names: Vec<(str, str, u32, u32)> = []
     epoch: u32 = 1
     parsed: u64 = 0
     depth: u32 = 0
