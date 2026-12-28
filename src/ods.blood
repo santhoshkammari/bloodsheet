@@ -131,9 +131,15 @@ fn styles(mut b: book.Book, x: [u8], mut st: Styles) {
     }
 }
 
-/// "2026-01-31T10:00:00" to a serial number.
+/// All bytes are digits?
+fn digits(s: [u8]) -> bool {
+    for c in s { if c < 48 || c > 57 { return false } }
+    return true
+}
+
+/// "2026-01-31T10:00:00" to a serial; NaN when the value is not a full date.
 fn date(raw: [u8]) -> f64 {
-    if raw.len < 10 { return 0.0 }
+    if raw.len < 10 || !digits(raw[0..4]) || raw[4] != 45 || !digits(raw[5..7]) || raw[7] != 45 || !digits(raw[8..10]) { return std.f64.NAN }
     let d = dates.serial(xml.int(raw[0..4]), xml.int(raw[5..7]), xml.int(raw[8..10]))
     if raw.len >= 19 { d + (xml.int(raw[11..13]).to_f64() * 3600.0 + xml.int(raw[14..16]).to_f64() * 60.0 + xml.real(raw[17..raw.len], 0.0)) / 86400.0 } else { d }
 }
@@ -208,7 +214,7 @@ pub fn read(a: zip.Archive) -> book.Book fails { xlsx.Broken } {
             let v = cell.EMPTY
             if kind == b"float" || kind == b"percentage" || kind == b"currency" { v = cell.num(xml.real(raw, 0.0)) }
             else if kind == b"boolean" { v = cell.truth(xml.attr(x, t, b"boolean-value") == b"true") }
-            else if kind == b"date" { v = cell.num(date(xml.attr(x, t, b"date-value"))) }
+            else if kind == b"date" { let d = date(xml.attr(x, t, b"date-value")); if d == d { v = cell.num(d) } }
             else if kind == b"time" { v = cell.num(time(xml.attr(x, t, b"time-value"))) }
             let f = xml.attr(x, t, b"formula")
             let cs = std.num.max(xml.int(xml.attr(x, t, b"number-columns-spanned")).to_u64(), 1)
@@ -232,12 +238,14 @@ pub fn read(a: zip.Archive) -> book.Book fails { xlsx.Broken } {
                     at = u.end
                     u = xml.next(x, u.end)
                 }
-                if kind == b"string" || (kind.len == 0 && buf.len() > 0) {
+                if kind == b"string" || (kind.len == 0 && buf.len() > 0) || (kind == b"date" && v == cell.EMPTY && buf.len() > 0) {
                     v = cell.str_at(b.pool.add(buf))
                     if f.len > 0 && buf[0] == 35 { for i in 0..7u64 { let name: [u8] = cell.ERRORS[i]; if buf[0..buf.len()] == name { v = cell.error(i.to_u8()) } } }
                 }
                 t = u
             }
+            // A malformed date-value keeps the cell's text, or shows an error, never a fake serial.
+            if kind == b"date" && v == cell.EMPTY && f.len == 0 { v = cell.error(cell.VALUE) }
             if f.len > 0 { let id = b.pool.add(formula(xml.text(f))).to_u32(); v = cell.calc(b.load_formula(id, sh, 0, 0, v)) }
             if v != cell.EMPTY { filled = true }
             if v != cell.EMPTY || (look > 1 && k < 1000 && row_repeat < 1000) { for i in 0..std.num.min(k, 16384) { b.sheets[sh].load(r, c + i, v, look) } }
@@ -248,4 +256,27 @@ pub fn read(a: zip.Archive) -> book.Book fails { xlsx.Broken } {
     if b.sheets.len() == 0 { fail xlsx.Broken { why: "The file has no sheets." } }
     b.settle()
     b
+}
+
+test "a malformed date-value keeps the text or becomes an error, never serial 0" {
+    assert date(b"2026-01-15") == 46037.0
+    assert date(b"2026-01-15T10:30:00") == 46037.4375
+    let short = date(b"2026-01")
+    let empty = date(b"")
+    let junk = date(b"not-a-date!!")
+    assert !short.is_finite() && !empty.is_finite() && !junk.is_finite()
+    // A row of date cells: good, short with text, empty without text, junk with text.
+    let content = b"<x:document-content><x:body><x:spreadsheet><table:table table:name=\"S\"><table:table-row><table:table-cell office:value-type=\"date\" office:date-value=\"2026-01-15\"><text:p>2026-01-15</text:p></table:table-cell><table:table-cell office:value-type=\"date\" office:date-value=\"2026-01\"><text:p>2026-01</text:p></table:table-cell><table:table-cell office:value-type=\"date\" office:date-value=\"\"/><table:table-cell office:value-type=\"date\" office:date-value=\"not-a-date!!\"><text:p>oops</text:p></table:table-cell></table:table-row></table:table></x:spreadsheet></x:body></x:document-content>"
+    let a = zip.Archive.new()
+    a.put("content.xml", content, .Stored)?
+    let b = read(a)?
+    let s = b.sheets[0]
+    let good = s.at(0, 0)
+    assert cell.kind(good) == cell.NUM && std.f64.from_bits(good) == 46037.0
+    let kept = s.at(0, 1)
+    assert cell.kind(kept) == cell.STR && b.pool.str(cell.payload(kept)) == "2026-01"
+    let bad = s.at(0, 2)
+    assert cell.kind(bad) == cell.ERR && cell.payload(bad) == cell.VALUE.to_u64()
+    let typed = s.at(0, 3)
+    assert cell.kind(typed) == cell.STR && b.pool.str(cell.payload(typed)) == "oops"
 }
