@@ -890,7 +890,7 @@ test "formulas" {
         for i in 0..5u64 { b.enter(0, i, 0, rows[i].0); b.enter(0, i, 1, rows[i].1); b.enter(0, i, 2, rows[i].2) }
         b.finish()
         let cases: [(str, str); 58] = [
-            ("=1+2*3^2", "19"), ("=-2^2", "4"), ("=(1+2)*3%", "0.09"), ("=\"a\"&1+1", "a2"), ("=1/0", "#DIV/0!"), ("=0.1+0.2=0.3", "TRUE"), ("=SUM(B1:B5)", "150"), ("=SUM(B:B)", "150")
+            ("=1+2*3^2", "19"), ("=-2^2", "4"), ("=(1+2)*3%", "0.09"), ("=\"a\"&1+1", "a2"), ("=1/0", "#DIV/0!"), ("=0.1+0.2=0.3", "FALSE"), ("=SUM(B1:B5)", "150"), ("=SUM(B:B)", "150")
             ("=AVERAGE(B1:B4)", "25"), ("=COUNT(C1:C5)", "4"), ("=COUNTA(A1:A5)", "4"), ("=COUNTBLANK(A1:A5)", "1"), ("=MAX(B1:B5)-MIN(B1:B5)", "40"), ("=MEDIAN(B1:B4)", "25"), ("=STDEV(B1:B5)", "15.8113883"), ("=LARGE(B1:B5,2)", "40")
             ("=SUMIF(A1:A5,\"NORTH\",B1:B5)", "40"), ("=SUMIF(B1:B5,\">20\")", "120"), ("=SUMIFS(B1:B5,A1:A5,\"north\",C1:C5,\">1\")", "30"), ("=COUNTIF(A1:A5,\"*th\")", "3"), ("=COUNTIF(A1:A5,\"<>north\")", "3"), ("=AVERAGEIF(A1:A5,\"north\",B1:B5)", "20")
             ("=VLOOKUP(\"south\",A1:C5,2,FALSE)", "20"), ("=VLOOKUP(\"zz\",A1:C5,2,0)", "#N/A"), ("=INDEX(B1:B5,MATCH(\"east\",A1:A5,0))", "40"), ("=MATCH(35,B1:B5)", "3"), ("=XLOOKUP(\"q\",A1:A5,B1:B5,\"none\")", "none"), ("=IFERROR(1/0,\"bad\")", "bad")

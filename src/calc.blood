@@ -565,8 +565,9 @@ pub fn to_text(v: cell.Val) -> str {
 fn rank_of(v: cell.Val) -> u8 { match v { .Empty => 0, .Num(_) => 1, .Str(_) => 2, .Bool(_) => 3, .Err(_) => 4 } }
 
 /// -1, 0 or 1 in Excel's order: numbers, text without case, booleans. Empty matches 0 and "".
+/// Numbers order exactly, like Excel's `>` and `<`: no fuzz, so `a = b` and `a > b` never both hold.
 pub fn compare(x: cell.Val, y: cell.Val) -> i64 {
-    if x is .Num(a) { if y is .Num(b) { return if near_zero(a - b, a) == 0.0 { 0 } else if a < b { -1 } else if a > b { 1 } else { 0 } } }
+    if x is .Num(a) { if y is .Num(b) { return if a < b { -1 } else if a > b { 1 } else { 0 } } }
     if x is .Str(a) { if y is .Str(b) {
         if a == b { return 0 }
         let p = std.text.lower(a)
@@ -678,3 +679,21 @@ pub fn eval(mut b: book.Book, i: u32) -> V needs { os.C } {
 }
 
 pub fn missing(b: book.Book, i: u32) -> bool { b.nodes[i.to_u64()].k == K_MISSING }
+
+test "comparisons order floats exactly, like Excel" {
+    provide { std.Unsafe, os.C } {
+        let b = book.fresh()
+        let at = book.Area { r0: 0, c0: 0, r1: 6, c1: 0 }
+        let cases: [(str, str); 7] = [
+            ("=(0.1+0.2)>0.3", "TRUE"), ("=(0.1+0.2)<0.3", "FALSE"), ("=(0.1+0.2)=0.3", "FALSE"),
+            ("=(0.1+0.2)<>0.3", "TRUE"), ("=(0.1+0.2)>=0.3", "TRUE"), ("=0.3>0.2", "TRUE"), ("=0.3=0.3", "TRUE")
+        ]
+        b.begin(0, at)
+        for i in 0..7u64 { b.enter(0, i, 0, cases[i].0) }
+        b.finish()
+        let bad: Vec<str> = []
+        for i in 0..7u64 { let got = b.show(0, i, 0).text; if got != cases[i].1 { bad.push("${cases[i].0} -> $got want ${cases[i].1}") } }
+        if bad.len() > 0 { let shown = dbg(std.text.join(bad, " | ")) }
+        assert bad.len() == 0
+    }
+}
