@@ -459,7 +459,11 @@ fn Window.take(mut x: Window, p: [u8]) {
         } else if x.incr || u32_le(p, 8) != 0 {
             let kind_atom = u32_le(p, 8)
             let n = u32_le(p, 16).to_u64() * (p[1] / 8).to_u64()
-            if kind_atom == x.atoms[6] { x.incr = true }
+            // An empty write typed INCR starts or ends the transfer; chunks typed
+            // INCR are kept like chunks typed with the target (issue #27).
+            if kind_atom == x.atoms[6] && n == 0 {
+                if x.incr { x.incr = false; x.pasted() } else { x.incr = true }
+            }
             else if x.incr && n == 0 { x.incr = false; x.pasted() }
             else {
                 x.incoming.push_bytes(p[32..32 + n])
@@ -526,4 +530,150 @@ pub fn Window.next(mut x: Window, ms: i32) -> Option<Event> needs { os.C } fails
         x.take(p)
         x.flush()
     }
+}
+
+test "INCR clipboard: chunks typed INCR are kept, an empty INCR write ends it, the re-read gate reads one state byte" {
+    let win = Window { fd: 3, base: 0x200000, root: 0x197, visual: 0x21, depth: 24, screen_w: 800, screen_h: 600, max_req: 65536, min_code: 8, max_code: 255, w: 200, h: 200 }
+    for i in 100..113u32 { win.atoms.push(i) }
+    let incr_atom = win.atoms[6]
+    let target_atom = win.atoms[3]
+    let paste_atom = win.atoms[7]
+    // The owner starts INCR: an empty write typed INCR.
+    let p: Vec<u8> = []
+    p.push(1)
+    p.push(8)
+    p.push_u16_le(7)
+    p.push_u32_le(0)
+    p.push_u32_le(incr_atom)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    win.take(p)
+    assert win.incr && win.events.len() == 0
+    // A chunk typed INCR (xclip types with the target; a lazy owner keeps INCR): keep it.
+    p.clear()
+    p.push(1)
+    p.push(8)
+    p.push_u16_le(7)
+    p.push_u32_le(0)
+    p.push_u32_le(incr_atom)
+    p.push_u32_le(0)
+    p.push_u32_le(2)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_str("hi")
+    win.take(p)
+    assert win.incr && win.incoming.len() == 2 && win.events.len() == 0
+    // A chunk typed with the target arrives too.
+    p.clear()
+    p.push(1)
+    p.push(8)
+    p.push_u16_le(7)
+    p.push_u32_le(0)
+    p.push_u32_le(target_atom)
+    p.push_u32_le(0)
+    p.push_u32_le(2)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_str("!!")
+    win.take(p)
+    assert win.incr && win.incoming.len() == 4 && win.events.len() == 0
+    // The final empty write ends the transfer, whatever atom types it.
+    p.clear()
+    p.push(1)
+    p.push(8)
+    p.push_u16_le(7)
+    p.push_u32_le(0)
+    p.push_u32_le(incr_atom)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    win.take(p)
+    assert !win.incr && win.events.len() == 1
+    let ev = win.events.pop_front() ?? Event.Expose
+    let got: str = ""
+    match ev {
+        .Paste { text } => { got = text }
+        _ => {}
+    }
+    assert got == "hi!!"
+    // Second transfer, finished by an empty write typed with the target.
+    p.clear()
+    p.push(1)
+    p.push(8)
+    p.push_u16_le(7)
+    p.push_u32_le(0)
+    p.push_u32_le(incr_atom)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    win.take(p)
+    assert win.incr
+    p.clear()
+    p.push(1)
+    p.push(8)
+    p.push_u16_le(7)
+    p.push_u32_le(0)
+    p.push_u32_le(target_atom)
+    p.push_u32_le(0)
+    p.push_u32_le(1)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_str("x")
+    win.take(p)
+    p.clear()
+    p.push(1)
+    p.push(8)
+    p.push_u16_le(7)
+    p.push_u32_le(0)
+    p.push_u32_le(target_atom)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    p.push_u32_le(0)
+    win.take(p)
+    assert !win.incr && win.events.len() == 1
+    // The re-read gate on PropertyNotify: only the state byte counts.
+    win.incr = true
+    win.out.clear()
+    let q: Vec<u8> = []
+    q.push(28)
+    q.push(0)
+    q.push_u16_le(9)
+    q.push_u32_le(win.base + WIN)
+    q.push_u32_le(paste_atom)
+    q.push_u32_le(0)
+    q.push_u32_le(0)
+    q.push_u32_le(0)
+    q.push_u32_le(0)
+    q.push_u32_le(0)
+    // Junk in the unused bytes after the state must not matter: only p[16] is read.
+    q[17] = 255
+    q[18] = 255
+    q[19] = 255
+    win.take(q)
+    assert win.out.len() > 0
+    win.out.clear()
+    q[16] = 1
+    win.take(q)
+    assert win.out.len() == 0
+    win.incr = true
+    win.out.clear()
+    q[8] = target_atom.to_u8()
+    q[9] = (target_atom >> 8).to_u8()
+    q[10] = (target_atom >> 16).to_u8()
+    q[11] = (target_atom >> 24).to_u8()
+    q[16] = 0
+    win.take(q)
+    assert win.out.len() == 0
 }
