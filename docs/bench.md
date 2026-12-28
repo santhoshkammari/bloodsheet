@@ -2,7 +2,7 @@
 
 ![Bloodsheet benchmark graph](bench.png)
 
-Bloodsheet also opens a 1,000,000-row CSV with the window on screen in 8 ms and fully idle in 130 ms, where Gnumeric needs 87 s and 787 MB and LibreOffice 13.4 s and 303 MB. It edits and saves a 10,000,000-row, 467 MB CSV in about 3 s at 12 MB PSS. The installed-size bar for LibreOffice counts libreoffice-calc alone; a full LibreOffice install pulls in core and common too (~318 MB on disk). Gnumeric's conversion time is ssconvert from the same package.
+Bloodsheet also opens a 1,000,000-row CSV with the window on screen in 8 ms and fully idle in 130 ms, where Gnumeric needs 87 s and 787 MB and LibreOffice 13.4 s and 303 MB. It reads all 10,000,000 rows (467 MB) in 0.7 s at 10 MB PSS, and edits and saves the whole file in about 2.4 s with exactly the edited row changed. The installed-size bar for LibreOffice counts libreoffice-calc alone; a full LibreOffice install pulls in core and common too (~318 MB on disk). Gnumeric's conversion time is ssconvert from the same package.
 
 | App | Empty window | 1,000-row xlsx | 100,000-row CSV | 1,000,000-row CSV (s) | Empty window | 1,000-row xlsx | 100,000-row CSV | 1,000,000-row CSV PSS (MB) |
 |---|---|---|---|---|---|---|---|---|

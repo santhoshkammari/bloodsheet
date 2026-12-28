@@ -21,7 +21,7 @@
   <img src="docs/look-suggest.png" width="31%" alt="Function suggestions while typing">
 </p>
 
-<p align="center">Also: 6 ms to an empty window · 8 ms to a 1,000,000-row CSV · a 10,000,000-row CSV edited and saved at 12 MB · converts a 1,000-row xlsx in 5 ms · installs at 2.4 MB.</p>
+<p align="center">Also: 6 ms to an empty window · 8 ms to a 1,000,000-row CSV · a 10,000,000-row CSV read in 0.7 s and saved in 2.4 s at 11 MB · converts a 1,000-row xlsx in 5 ms · installs at 2.4 MB.</p>
 
 **Install** — one line for the latest release:
 
