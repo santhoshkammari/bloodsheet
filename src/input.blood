@@ -207,6 +207,35 @@ pub fn App.pasted(mut a: App, text: str) needs { os.C, std.sys.Fs } {
     a.paste_text(text)
 }
 
+/// Counts the presses at one place, to tell a double click from a triple one.
+struct Clicks { last: u32 = 0, x: i64 = 0, y: i64 = 0, twice: bool = false, thrice: bool = false }
+
+/// Folds one press into the count; afterwards twice or thrice says which click this is.
+fn Clicks.hit(mut c: Clicks, x: i64, y: i64, right: bool, time: u32) {
+    let near = !right && time - std.num.min(c.last, time) < 400 && (x - c.x).abs() < 4 && (y - c.y).abs() < 4
+    c.thrice = near && c.twice
+    c.twice = near && !c.twice
+    c.last = if right { 0 } else { time }
+    c.x = x
+    c.y = y
+}
+
+test "the click counter tells a double click from a triple one" {
+    let c = Clicks {}
+    c.hit(10, 10, false, 1000)
+    assert !c.twice && !c.thrice
+    c.hit(10, 10, false, 1200)
+    assert c.twice && !c.thrice
+    c.hit(10, 10, false, 1400)
+    assert !c.twice && c.thrice
+    c.hit(10, 10, false, 5000)
+    assert !c.twice && !c.thrice
+    c.hit(10, 10, false, 5200)
+    assert c.twice && !c.thrice
+    c.hit(10, 10, false, 5400)
+    assert !c.twice && c.thrice
+}
+
 /// The last hit under a place, which is the one on top; its index or `hits.len()`.
 fn App.hit_at(a: App, x: i64, y: i64) -> u64 {
     let i = a.p.hits.len()
@@ -241,10 +270,9 @@ pub fn App.press(mut a: App, x: i64, y: i64, button: u8, m: x11.Mods, time: u32)
     if button >= 4 && button <= 7 { a.wheel(x, y, button % 2 == 0, button > 5, m); return }
     if button != 1 && button != 3 { return }
     let right = button == 3
-    a.twice = !right && time - std.num.min(a.last_click, time) < 400 && (x - a.press_x).abs() < 4 && (y - a.press_y).abs() < 4
-    a.last_click = if right || a.twice { 0 } else { time }
-    a.press_x = x
-    a.press_y = y
+    a.clicks.hit(x, y, right, time)
+    a.twice = a.clicks.twice
+    a.thrice = a.clicks.thrice
     let i = a.hit_at(x, y)
     let found = i < a.p.hits.len()
     let on_pop = a.pop.kind != .None && found && i >= a.pop_hits
@@ -309,7 +337,7 @@ fn App.press_text(mut a: App, b: Box, x: i64, y: i64, m: x11.Mods) needs { os.C 
     a.focus = i
     let s = a.lines[i].s.clone()
     let at = a.p.spot(b, s, x, y)
-    if a.twice { a.lines[i].word(at) } else { a.lines[i].at = at; if !m.shift { a.lines[i].mark = at } }
+    if a.twice { a.lines[i].word(at) } else if a.thrice { a.lines[i].line(at) } else { a.lines[i].at = at; if !m.shift { a.lines[i].mark = at } }
     a.drag = .Text
     a.grab_i = i
 }
@@ -466,7 +494,7 @@ pub fn App.dragged(mut a: App, x: i64, y: i64) needs { os.C } {
         }
         .Text => {
             let i = a.grab_i
-            for b in a.p.boxes.clone() { if b.id == i && (i != EDIT || (b.y < a.gy - a.p.px(15)) == a.in_bar) { let s = a.lines[i].s.clone(); let to = a.p.spot(b, s, x, y); if !a.twice { a.lines[i].at = to } } }
+            for b in a.p.boxes.clone() { if b.id == i && (i != EDIT || (b.y < a.gy - a.p.px(15)) == a.in_bar) { let s = a.lines[i].s.clone(); let to = a.p.spot(b, s, x, y); if !a.twice && !a.thrice { a.lines[i].at = to } } }
         }
         .FillTo => {
             let z = a.sel
