@@ -220,6 +220,23 @@ pub fn area(raw: [u8]) -> book.Area {
 
 pub fn chars_px(w: f64) -> u16 { std.f64.clamp((w * 7.0).round(), 0.0, 2000.0).to_u16() }
 
+/// "1899-12-30" or "2024-02-29T06:00:00.5" to a 1900-system serial. A t="d" cell says
+/// it holds a date, so years before 1900 count too: the serial system runs back from 1900-01-01.
+fn isodays(raw: [u8]) -> Option<f64> {
+    if raw.len < 10 || raw[4] != 45 || raw[7] != 45 { return .None }
+    for i in [0u64, 1, 2, 3, 5, 6, 8, 9] { if raw[i] < 48 || raw[i] > 57 { return .None } }
+    let y = xml.int(raw[0..4])
+    let m = xml.int(raw[5..7])
+    let d = xml.int(raw[8..10])
+    if y < 1 || y > 9999 || m < 1 || m > 12 || d < 1 || d > dates.days_in(y, m) { return .None }
+    let s = dates.serial(y, m, d)
+    if raw.len == 10 { return .Some(s) }
+    if (raw[10] != 84 && raw[10] != 32) || raw.len < 16 || raw[13] != 58 { return .None }
+    for i in [11u64, 12, 14, 15] { if raw[i] < 48 || raw[i] > 57 { return .None } }
+    let secs = if raw.len > 17 { xml.real(raw[17..raw.len], 0.0) } else { 0.0 }
+    .Some(s + (xml.int(raw[11..13]).to_f64() * 3600.0 + xml.int(raw[14..16]).to_f64() * 60.0 + secs) / 86400.0)
+}
+
 fn sheet(mut b: book.Book, sh: u64, x: [u8], xf: Vec<u16>, base: u64, count: u64) {
     let r: u64 = 0
     let c: u64 = 0
@@ -250,7 +267,7 @@ fn sheet(mut b: book.Book, sh: u64, x: [u8], xf: Vec<u16>, base: u64, count: u64
                         else if kind == b"b" { v = cell.truth(raw == b"1") }
                         else if kind == b"e" { v = cell.error(cell.NA); for i in 0..7u64 { let name: [u8] = cell.ERRORS[i]; if raw == name { v = cell.error(i.to_u8()) } } }
                         else if kind == b"str" { v = cell.str_at(b.pool.add(xml.text(raw))) }
-                        else if kind == b"d" { v = b.pack(entry.read(std.text.replace(xml.text(raw), "T", " "), "General", 45000.0).val) }
+                        else if kind == b"d" { if isodays(raw) is .Some(s) { v = cell.num(s) } else { v = b.pack(entry.read(std.text.replace(xml.text(raw), "T", " "), "General", 45000.0).val) } }
                         else { let f = xml.real(raw, std.f64.NAN); if f == f { v = cell.num(f) } }
                     } else if !u.close && !u.empty && xml.is(x, u, b"t") {
                         let e = std.bytes.find_byte(x, u.end, x.len, 60)
@@ -361,7 +378,7 @@ pub fn read(a: zip.Archive) -> book.Book fails { Broken } {
         else if xml.is(x, t, b"definedName") && !t.close && !t.empty {
             let e = std.bytes.find_byte(x, t.end, x.len, 60)
             let name = xml.text(xml.attr(x, t, b"name"))
-            if !name.starts_with("_xlnm.") { b.names.push((name, xml.text(x[t.end..e]), book.NONE)) }
+            if !name.starts_with("_xlnm.") { let text = xml.text(x[t.end..e]); if calc.volatile_text(text) { b.volatiles = true }; b.names.push((name, text, book.NONE)) }
         }
         t = xml.next(x, t.end)
     }
@@ -566,7 +583,13 @@ pub fn area_name(a: book.Area) -> str {
 }
 
 pub fn write(mut b: book.Book) -> Vec<u8> needs { os.C } fails { Broken } {
-    for s in b.sheets { if s.rows() > 1048576 { fail Broken { why: "Excel files hold 1,048,576 rows and ${s.name} has more. Save as CSV instead." } } }
+    for i in 0..b.sheets.len() {
+        // A CSV in place only counted what the last idle scan saw; the limits need the whole file.
+        b.sheets[i].finish_reading()
+        let s = b.sheets[i]
+        if s.rows() > 1048576 { fail Broken { why: "Excel files hold 1,048,576 rows and ${s.name} has more. Save as CSV instead." } }
+        if s.width() > 16384 { fail Broken { why: "Excel files hold 16,384 columns and ${s.name} has more. Save as CSV instead." } }
+    }
     let a = zip.Archive.new()
     let types: Vec<u8> = []
     let wb: Vec<u8> = []
@@ -611,4 +634,72 @@ pub fn write(mut b: book.Book) -> Vec<u8> needs { os.C } fails { Broken } {
     a.put("xl/styles.xml", write_styles(b), .Deflated) catch { _ => { fail bad.clone() } }
     a.put("xl/sharedStrings.xml", sst, .Deflated) catch { _ => { fail bad.clone() } }
     a.to_bytes()
+}
+
+test "a CSV past the Excel row limit is refused before anything is written" {
+    provide { os.C, std.sys.Host } {
+        let path = "/tmp/bloodsheet-issue18-rows.csv"
+        let fd = os.create(path, 0x1a4)
+        assert fd >= 0
+        let body: Vec<u8> = Vec.with_capacity<u8>(1048577)
+        for _ in 0..1048577u64 { body.push(10) }
+        assert os.write_all(fd, body)
+        let _ = os.C.close(fd)
+        let read_fd = os.open_read(path)
+        let b = book.fresh()
+        b.sheets[0].file.push(csv.File.open(read_fd, 1048577, 0))
+        let refused = false
+        try { let out = write(mut b)?; let _ = out.len() } catch { Broken { .. } => { refused = true } }
+        let _ = os.C.close(read_fd)
+        std.sys.Fs.remove(path) catch { _ => () }
+        assert refused
+    }
+}
+
+test "a sheet past the Excel column limit is refused before anything is written" {
+    provide { os.C, std.sys.Host } {
+        let path = "/tmp/bloodsheet-issue18-cols.csv"
+        let fd = os.create(path, 0x1a4)
+        assert fd >= 0
+        let body: Vec<u8> = []
+        body.push_str("x\n")
+        for c in 0..16385u64 { if c > 0 { body.push(44) }; body.push_str("c") }
+        body.push(10)
+        assert os.write_all(fd, body)
+        let _ = os.C.close(fd)
+        let read_fd = os.open_read(path)
+        let b = book.fresh()
+        b.sheets[0].file.push(csv.File.open(read_fd, body.len(), 0))
+        let refused = false
+        try { let out = write(mut b)?; let _ = out.len() } catch { Broken { .. } => { refused = true } }
+        let _ = os.C.close(read_fd)
+        std.sys.Fs.remove(path) catch { _ => () }
+        assert refused
+    }
+}
+
+test "t=d dates read as serials, pre-1900 included" {
+    provide { std.Unsafe, os.C } {
+        let a = zip.Archive.new()
+        let wb = b"<workbook><sheets><sheet name=\"S\" r:id=\"rId1\"/></sheets></workbook>"
+        let rels = b"<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>"
+        let sh = b"<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"d\"><v>1899-12-30</v></c><c r=\"B1\" t=\"d\"><v>1899-12-31</v></c><c r=\"C1\" t=\"d\"><v>1900-01-01</v></c><c r=\"D1\" t=\"d\"><v>1899-12-30T06:00:00</v></c><c r=\"E1\" t=\"d\"><v>2024-02-29</v></c><c r=\"F1\" t=\"d\"><v>garbage</v></c></row></sheetData></worksheet>"
+        assert (try a.put("xl/workbook.xml", wb, zip.Method.Stored)).err() == .None
+        assert (try a.put("xl/_rels/workbook.xml.rels", rels, zip.Method.Stored)).err() == .None
+        assert (try a.put("xl/worksheets/sheet1.xml", sh, zip.Method.Stored)).err() == .None
+        let b = read(a) catch { _ => book.Book {} }
+        assert b.sheets.len() == 1
+        assert b.value(0, 0, 0) is .Num(x) && (x + 1.0).abs() < 1e-9
+        assert b.value(0, 0, 1) is .Num(x) && x.abs() < 1e-9
+        assert b.value(0, 0, 2) is .Num(x) && (x - 1.0).abs() < 1e-9
+        assert b.value(0, 0, 3) is .Num(x) && (x + 0.75).abs() < 1e-9
+        assert b.value(0, 0, 4) is .Num(x) && (x - 45351.0).abs() < 1e-9
+        assert b.value(0, 0, 5) is .Str(_)
+        assert isodays(b"2024-02-29T06:00:00") is .Some(x) && (x - 45351.25).abs() < 1e-9
+        assert isodays(b"2024-02-29T06:00:00.5") is .Some(y) && isodays(b"2024-02-29T06:00:00") is .Some(x) && (y - x - 0.5 / 86400.0).abs() < 1e-9
+        assert isodays(b"1899-12-30 06:00") is .Some(x) && (x + 0.75).abs() < 1e-9
+        assert isodays(b"1899-02-30") is .None
+        assert isodays(b"1899/12/30") is .None
+        assert isodays(b"") is .None
+    }
 }

@@ -36,6 +36,33 @@ fn utf16(d: [u8]) -> Vec<u8> {
     out
 }
 
+/// Decoded delimited text into a book: one sheet, fields split at the separator and newline
+/// unless a quote has opened a quoted field.
+fn read_cells(mut b: book.Book, text: [u8], sep: u8) {
+    let r: u64 = 0
+    let c: u64 = 0
+    let from: u64 = 0
+    let quoted = false
+    let prev: u8 = 10
+    for i in 0..text.len() + 1 {
+        let x = if i < text.len() { text[i] } else { 10 }
+        if x == 34 {
+            // A quote opens only at a field start, like the on-disk path; mid-field it is text.
+            if quoted { quoted = false }
+            else if prev == 10 || prev == sep || prev == 34 { quoted = true }
+        }
+        prev = x
+        if i < text.len() && (quoted || (x != sep && x != 10)) { continue }
+        let e = if x == 10 && i > from && text[i - 1] == 13 { i - 1 } else { i }
+        let v = book.field(text[from..e])
+        let raw = b.pack(v)
+        b.sheets[0].load(r, c, raw, 0)
+        c += 1
+        from = i + 1
+        if x == 10 { r += 1; c = 0; if from >= text.len() { break } }
+    }
+}
+
 pub fn open(path: str) -> book.Book needs { os.C, std.sys.Fs } fails { xlsx.Broken } {
     let st = std.sys.Fs.stat(path) catch { _ => { fail xlsx.Broken { why: "Cannot find ${leaf(path)}." } } }
     if st.kind is .Dir { fail xlsx.Broken { why: "${leaf(path)} is a folder." } }
@@ -69,23 +96,7 @@ pub fn open(path: str) -> book.Book needs { os.C, std.sys.Fs } fails { xlsx.Brok
     let b = book.fresh()
     if h.len >= 2 && ((h[0] == 0xff && h[1] == 0xfe) || (h[0] == 0xfe && h[1] == 0xff)) {
         let text = utf16(whole(fd, size))
-        let sep = csv.sniff(text)
-        let r: u64 = 0
-        let c: u64 = 0
-        let from: u64 = 0
-        let quoted = false
-        for i in 0..text.len() + 1 {
-            let x = if i < text.len() { text[i] } else { 10 }
-            if x == 34 { quoted = !quoted }
-            if i < text.len() && (quoted || (x != sep && x != 10)) { continue }
-            let e = if x == 10 && i > from && text[i - 1] == 13 { i - 1 } else { i }
-            let v = book.field(text[from..e])
-            let raw = b.pack(v)
-            b.sheets[0].load(r, c, raw, 0)
-            c += 1
-            from = i + 1
-            if x == 10 { r += 1; c = 0; if from >= text.len() { break } }
-        }
+        read_cells(mut b, text, csv.sniff(text))
         return b
     }
     b.sheets[0].file.push(csv.File.open(fd, size, if kind == "tsv" || kind == "tab" { 9 } else { 0 }))
@@ -203,5 +214,36 @@ test "a failed rename leaves no .part behind" {
         assert got == "Cannot replace out.csv."
         assert !(std.sys.Fs.exists("${dir}/out.csv.part") ?? false)
         std.sys.Fs.remove_tree(dir) catch { _ => () }
+    }
+}
+
+/// The text of every filled cell of sheet 0, row by row.
+fn texts(mut b: book.Book) -> Vec<str> needs { os.C } {
+    let out: Vec<str> = []
+    for r in 0..b.sheets[0].rows() { for c in 0..b.sheets[0].width() {
+        if b.sheets[0].at(r, c) == cell.EMPTY { continue }
+        let v = b.value(0, r, c)
+        if v is .Str(s) { out.push(s.clone()) } else if v is .Num(x) { out.push(numfmt.exact(x)) }
+    } }
+    out
+}
+
+fn to_u16le(s: [u8]) -> Vec<u8> {
+    let d: Vec<u8> = [0xff, 0xfe]
+    for c in s { d.push(c); d.push(0) }
+    d
+}
+
+test "utf-16 quotes open only at a field start, like the utf-8 path" {
+    let a = book.fresh()
+    read_cells(mut a, utf16(to_u16le(b"a\"b,c:d\n1,2\n")), 44)
+    let q = book.fresh()
+    read_cells(mut q, utf16(to_u16le(b"\"a,b\",c\n")), 44)
+    let n = book.fresh()
+    read_cells(mut n, utf16(to_u16le(b"x\r\n\"y\nz\",1\r\n")), 44)
+    provide { os.C } {
+        assert texts(mut a) == ["a\"b", "c:d", "1", "2"]
+        assert texts(mut q) == ["a,b", "c"]
+        assert texts(mut n) == ["x", "y\nz", "1"]
     }
 }

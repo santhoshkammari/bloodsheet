@@ -34,8 +34,10 @@ pub fn run(args: Vec<str>) -> Option<u8> needs { os.C, std.sys.Fs, std.sys.Stdio
         if a == "--convert" {
             if args.len() == 3 {
                 let b = files.open(args[1])?
+                let warn = dropped(b, files.ext(args[2]))
                 files.save(mut b, args[2])?
                 for l in b.lost { std.sys.Stdio.eprintln("not kept: $l") }
+                if warn.len() > 0 { std.sys.Stdio.eprintln(warn) }
                 return .Some(0)
             }
             let why = if args.len() < 2 { "--convert needs an input file and an output file." }
@@ -72,5 +74,28 @@ test "bad --convert arguments name the missing file" {
         assert run(four) is .Some(2)
         let err3 = std.sys.Stdio.CaptureControl.stderr_text()?
         assert err3.contains("one input") && err3.contains("one output")
+    }
+}
+
+/// What a one-sheet save would drop, naming the sheets left out. Empty when nothing is lost.
+fn dropped(b: book.Book, kind: str) -> str {
+    if kind == "xlsx" || b.sheets.len() <= 1 { return "" }
+    let s = "A .$kind file holds one sheet. Only \"${b.sheets[b.active].name}\" is saved, without formatting and formulas. Dropped:"
+    for i in 0..b.sheets.len() {
+        if i == b.active { continue }
+        s = "$s \"${b.sheets[i].name}\""
+    }
+    return s
+}
+
+test "--convert warns about the sheets it leaves out" {
+    provide { std.Unsafe, os.C } {
+        let b = book.fresh()
+        assert dropped(b, "csv").len == 0
+        assert dropped(b, "xlsx").len == 0
+        b.add_sheet(1)
+        let w = dropped(b, "csv")
+        assert w.contains("Sheet1") && w.contains("Sheet2") && w.contains("one sheet")
+        assert dropped(b, "xlsx").len == 0
     }
 }
