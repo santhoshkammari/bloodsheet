@@ -117,6 +117,8 @@ pub struct Book {
     epoch: u32 = 1
     parsed: u64 = 0
     depth: u32 = 0
+    /// How deep the value walk of one formula has nested; the stack is finite.
+    walk: u32 = 0
     need: calc.Spot = calc.Spot { r: 0, c: 0 }
     wants: u32 = 0xffffffff
     /// The cell whose formula is being worked out.
