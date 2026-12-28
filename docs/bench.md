@@ -2,12 +2,17 @@
 
 ![Bloodsheet benchmark graph](bench.png)
 
-Bloodsheet also opens a 1,000,000-row CSV in 7.8 ms (median of 50 launches) and edits and saves a 10,000,000-row, 467 MB CSV in about 3 s at 12 MB PSS. Gnumeric and LibreOffice were not run at those sizes: at 100,000 rows they already take seconds and hold 105-228 MB.
+Bloodsheet also opens a 1,000,000-row CSV with the window on screen in 8 ms and fully idle in 130 ms, where Gnumeric needs 87 s and 787 MB and LibreOffice 13.4 s and 303 MB. It edits and saves a 10,000,000-row, 467 MB CSV in about 3 s at 12 MB PSS. The installed-size bar for LibreOffice counts libreoffice-calc alone; a full LibreOffice install pulls in core and common too (~318 MB on disk). Gnumeric's conversion time is ssconvert from the same package.
 
-| App | Empty window | 100,000-row CSV (s) | Empty window | 100,000-row CSV PSS (MB) |
-|---|---|---|---|---|
-| Bloodsheet | 0.006 | 0.0072 | 8 | 9 |
-| Gnumeric | 0.26 | 8.69 | 28 | 105 |
-| LibreOffice Calc | 2.11 | 3.15 | 164 | 228 |
+| App | Empty window | 1,000-row xlsx | 100,000-row CSV | 1,000,000-row CSV (s) | Empty window | 1,000-row xlsx | 100,000-row CSV | 1,000,000-row CSV PSS (MB) |
+|---|---|---|---|---|---|---|---|---|
+| Bloodsheet | 0.0058 | 0.0082 | 0.0082 | 0.13 | 8 | 9 | 9 | 10 |
+| Gnumeric | 0.25 | 0.25 | 7.26 | 87.02 | 26 | 30 | 104 | 787 |
+| LibreOffice Calc | 2.02 | 1.99 | 3.69 | 13.35 | 163 | 226 | 226 | 303 |
 
-Method: bench/compare.py (all three apps on empty and a 100,000-row CSV), bench/start.py (launch time, median of 50), bench/big.py (10M-row edit and save). Numbers live in docs/bench-data.json; regenerate the graph with tools/bench_graph.py.
+| Also measured | Bloodsheet | Gnumeric | LibreOffice Calc |
+|---|---|---|---|
+| Convert 1,000-row xlsx to csv (s) | 0.0048 | 0.096 | 0.85 |
+| Installed size (MB) | 2.4 | 9.6 | 28.5 |
+
+Method: bench/compare.py (all three apps on empty, a 1,000-row xlsx with formulas, a 100,000-row and a 1,000,000-row CSV), bench/start.py (first frame, median of 50 launches), bloodsheet --convert vs ssconvert vs soffice --headless --convert-to csv on the same xlsx (median of 5-7 runs), dpkg Installed-Size. Numbers live in docs/bench-data.json; regenerate the graph with tools/bench_graph.py.
