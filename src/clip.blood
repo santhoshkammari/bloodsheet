@@ -125,12 +125,15 @@ fn App.move_cells(mut a: App, k: Clip, to: book.Area, cells: Vec<(u64, u16)>, ho
         }
     }
     a.b.move_refs(k.sheet, k.a, sh, to.r0.to_i64() - k.a.r0.to_i64(), to.c0.to_i64() - k.a.c0.to_i64())
+    let n = a.b.undo.len()
     a.done()
     if !same {
         a.b.begin(k.sheet, k.a)
         for r in k.a.r0..k.a.r1 + 1 { for c in k.a.c0..k.a.c1 + 1 { a.b.put(k.sheet, r, c, cell.EMPTY); a.b.put_look(k.sheet, r, c, 0) } }
         a.b.finish()
-        a.b.undo.clear()
+        // The move is one non-undoable step: drop the steps it just pushed,
+        // leaving the history before it untouched.
+        while a.b.undo.len() > n { a.b.undo.try_remove(a.b.undo.len() - 1) }
     }
     a.select(to.r0, to.c0, to.r1, to.c1)
 }
@@ -348,5 +351,38 @@ test "cut moves merged ranges" {
             if m.r0 == 0 && m.c0 == 0 { left = true }
         }
         assert moved && !left
+    }
+}
+
+test "a cut between sheets leaves the history before it" {
+    provide { std.Unsafe, os.C, std.sys.Host } {
+        let a = App.new(Pen { c: gfx.Canvas.new(1366, 700) }, book.fresh())
+        a.b.add_sheet(1)
+        a.layout()
+        // Two edits, each its own undo step.
+        a.b.begin(0, book.Area { r0: 0, c0: 0, r1: 0, c1: 0 })
+        assert a.b.enter(0, 0, 0, "1")
+        a.b.finish()
+        a.b.begin(0, book.Area { r0: 0, c0: 1, r1: 0, c1: 1 })
+        assert a.b.enter(0, 0, 1, "2")
+        a.b.finish()
+        assert a.b.undo.len() == 2
+        for q in a.b.undo { dbg("pre S${q.sheet} at ${q.at.r0},${q.at.c0}") }
+        // Cut A1 of the first sheet and paste it on the second.
+        a.select(0, 0, 0, 0)
+        a.copy_cells(true)
+        a.b.active = 1
+        a.go(5, 5)
+        let k = std.mem.take(mut a.clip) ?? Clip { sheet: 9, a: a.sel, cut: false }
+        a.paste_own(k, .Paste)
+        for q in a.b.undo { dbg("S${q.sheet} at ${q.at.r0},${q.at.c0} edits ${q.edits.len()}") }
+        assert a.b.source(1, 5, 5) == "1" && a.b.source(0, 0, 0) == ""
+        // The move itself cannot be taken back as a whole, but the earlier steps stay.
+        assert a.b.undo.len() == 2
+        let _ = a.b.undo_step()
+        // Undo takes back the "2" edit; the cut stays cut (A1 gone, "1" on the other sheet).
+        assert a.b.source(0, 0, 1) == "" && a.b.source(0, 0, 0) == "" && a.b.source(1, 5, 5) == "1"
+        let _ = a.b.redo_step()
+        assert a.b.source(0, 0, 1) == "2"
     }
 }
