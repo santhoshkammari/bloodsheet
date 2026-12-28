@@ -486,6 +486,29 @@ pub fn Book.source(mut b: Book, sh: u64, r: u64, c: u64) -> str needs { os.C } {
     b.render(move val, 0).text
 }
 
+/// What replace edits: a text cell's stored text, anything else its display text.
+pub fn Book.edit_base(mut b: Book, sh: u64, r: u64, c: u64) -> str needs { os.C } {
+    let v = b.sheets[sh].at(r, c)
+    if cell.kind(v) == cell.STR { return b.pool.str(cell.payload(v)).clone() }
+    b.source(sh, r, c)
+}
+
+/// Stores text in a cell keeping its stored type: text stays text, a number stays
+/// a number when the new text reads as one. False when the text does not fit the
+/// cell's type and the cell is left alone; anything else is typed in as before.
+pub fn Book.retype(mut b: Book, sh: u64, r: u64, c: u64, text: str) -> bool {
+    let v = b.sheets[sh].at(r, c)
+    let k = cell.kind(v)
+    if k == cell.STR { b.put(sh, r, c, cell.str_at(b.pool.add(text))); return true }
+    if k == cell.NUM {
+        let id = b.sheets[sh].look(r, c)
+        let code = b.fmts[b.looks[id.to_u64()].fmt.to_u64()].clone()
+        if entry.read(text, code, b.now).val is .Num(x) { b.put(sh, r, c, cell.num(x)); return true }
+        return false
+    }
+    b.enter(sh, r, c, text)
+}
+
 // ---- editing
 
 /// Starts an undo step; edits until `finish` belong to it.
