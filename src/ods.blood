@@ -173,12 +173,17 @@ pub fn read(a: zip.Archive) -> book.Book fails { xlsx.Broken } {
     let col: u64 = 0
     let row_repeat: u64 = 1
     let filled = false
+    // Rows, columns and cells only mean something inside a table; outside one they are skipped.
+    let in_table = false
     let buf: Vec<u8> = []
     let t = xml.next(x, 0)
     while !t.done {
         let n = x[t.from..t.to]
-        if n == b"table" && !t.close { b.sheets.push(book.Sheet { name: xml.text(xml.attr(x, t, b"name")) }); sh = b.sheets.len() - 1; r = 0; col = 0 }
-        else if n == b"table-column" && !t.close {
+        if n == b"table" {
+            in_table = !t.close
+            if !t.close { b.sheets.push(book.Sheet { name: xml.text(xml.attr(x, t, b"name")) }); sh = b.sheets.len() - 1; r = 0; col = 0 }
+        }
+        else if n == b"table-column" && !t.close && in_table {
             let k = std.num.max(xml.int(xml.attr(x, t, b"number-columns-repeated")).to_u64(), 1)
             if col < 16384 {
                 let gone = xml.attr(x, t, b"visibility") == b"collapse"
@@ -191,7 +196,7 @@ pub fn read(a: zip.Archive) -> book.Book fails { xlsx.Broken } {
             }
             col += k
         }
-        else if n == b"table-row" {
+        else if n == b"table-row" && in_table {
             if t.close {
                 // Repeated rows are written out unless they are the empty tail.
                 if filled && row_repeat > 1 && row_repeat < 100000 {
@@ -206,7 +211,7 @@ pub fn read(a: zip.Archive) -> book.Book fails { xlsx.Broken } {
                 if t.empty { r += row_repeat }
             }
         }
-        else if (n == b"table-cell" || n == b"covered-table-cell") && !t.close {
+        else if (n == b"table-cell" || n == b"covered-table-cell") && !t.close && in_table {
             let k = std.num.max(xml.int(xml.attr(x, t, b"number-columns-repeated")).to_u64(), 1)
             let kind = xml.attr(x, t, b"value-type")
             let look = st.looks.lookup(xml.text(xml.attr(x, t, b"style-name"))) ?? 0
@@ -240,7 +245,7 @@ pub fn read(a: zip.Archive) -> book.Book fails { xlsx.Broken } {
                 }
                 if kind == b"string" || (kind.len == 0 && buf.len() > 0) || (kind == b"date" && v == cell.EMPTY && buf.len() > 0) {
                     v = cell.str_at(b.pool.add(buf))
-                    if f.len > 0 && buf[0] == 35 { for i in 0..7u64 { let name: [u8] = cell.ERRORS[i]; if buf[0..buf.len()] == name { v = cell.error(i.to_u8()) } } }
+                    if f.len > 0 && buf.len() > 0 && buf[0] == 35 { for i in 0..7u64 { let name: [u8] = cell.ERRORS[i]; if buf[0..buf.len()] == name { v = cell.error(i.to_u8()) } } }
                 }
                 t = u
             }
@@ -279,4 +284,30 @@ test "a malformed date-value keeps the text or becomes an error, never serial 0"
     assert cell.kind(bad) == cell.ERR && cell.payload(bad) == cell.VALUE.to_u64()
     let typed = s.at(0, 3)
     assert cell.kind(typed) == cell.STR && b.pool.str(cell.payload(typed)) == "oops"
+}
+
+test "rows and cells outside a table are skipped, not fatal" {
+    let x = b"<office:spreadsheet><table:table-row><table:table-cell office:value-type=\"float\" office:value=\"1\"/></table:table-row><table:table table:name=\"S\"><table:table-row><table:table-cell office:value-type=\"float\" office:value=\"42\"/></table:table-row></table:table><table:table-cell office:value-type=\"float\" office:value=\"7\"/></office:spreadsheet>"
+    let a = zip.Archive.new()
+    let p = try a.put("content.xml", x, zip.Method.Stored)
+    assert p.is_ok()
+    let r = try ods.read(a)
+    assert r.is_ok()
+    let b = r.ok().unwrap_or(book.Book {})
+    assert b.sheets.len() == 1 && b.sheets[0].name == "S"
+    let v = b.sheets[0].at(0, 0)
+    assert cell.kind(v) == cell.NUM && std.f64.from_bits(v) == 42.0
+    // The stray cells before and after the table never land in it.
+    assert b.sheets[0].rows() == 1 && b.sheets[0].width() == 1
+}
+
+test "an empty formula-string cell loads instead of trapping" {
+    let xml = "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\"><office:body><office:spreadsheet><table:table table:name=\"S1\"><table:table-row><table:table-cell office:value-type=\"string\" table:formula=\"of:=1+1\"><text:p></text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"
+    let content: [u8] = xml
+    let a = zip.Archive.new()
+    a.put("content.xml", content, .Stored) catch { _ => {} }
+    let b = ods.read(a) catch { _ => book.fresh() }
+    assert b.sheets.len() == 1 && b.sheets[0].name == "S1"
+    let v = b.sheets[0].at(0, 0)
+    assert v != cell.EMPTY && cell.kind(v) == cell.CALC
 }
