@@ -114,6 +114,7 @@ experiment with repro file, or dead).
 | c10 | =A1048577 | 0 (Excel #REF!) |
 | c8 | LOOP=LOOP+1, =LOOP*2 | #NAME? (Excel 0+warn) — skipped |
 | v6 | BOM vs clean json | identical — dead |
+| e5 | SQRT(-1), 0/0, 1e308*10, LOG(-1) | all proper errors, NaN never enters a cell |
 | k1 | tests/ui.py full suite (6 scenarios) | ALL PASS incl. external xclip paste |
 
 ## Issues filed
