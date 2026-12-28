@@ -280,10 +280,14 @@ fn parse(mut b: book.Book, src: [u8], sheet: u64, dr: i64, dc: i64) -> u32 {
     root
 }
 
+/// Text that can read the clock, in any case: TODAY or NOW somewhere in it.
+pub fn volatile_text(s: str) -> bool { let low = std.text.lower(s); low.contains("today") || low.contains("now") }
+
 /// A typed formula; NONE when it does not parse.
 pub fn book.Book.add_formula(mut b: book.Book, text: str, sheet: u64) -> u32 {
     let root = parse(mut b, text, sheet, 0, 0)
     if root == NONE { return NONE }
+    if volatile_text(text) { b.volatiles = true }
     let id = b.pool.add(text)
     b.formulas.push(Formula { text: id.to_u32(), root, sheet: sheet.to_u32(), value: cell.EMPTY })
     (b.formulas.len() - 1).to_u32()
@@ -291,6 +295,7 @@ pub fn book.Book.add_formula(mut b: book.Book, text: str, sheet: u64) -> u32 {
 
 /// A formula from a file, read only when something needs it. `like` shares another's text.
 pub fn book.Book.load_formula(mut b: book.Book, text: u32, sheet: u64, dr: i32, dc: i32, value: u64) -> u64 {
+    if volatile_text(b.pool.str(text.to_u64())) { b.volatiles = true }
     b.formulas.push(Formula { text, dr, dc, sheet: sheet.to_u32(), epoch: if value == cell.EMPTY { 0 } else { b.epoch }, value })
     b.formulas.len() - 1
 }
@@ -322,6 +327,7 @@ fn name_root(mut b: book.Book, i: u64) -> u32 {
 /// Defines a name; formulas that already use it start to work. False when it is taken.
 pub fn book.Book.add_name(mut b: book.Book, name: str, text: str) -> bool {
     for n in b.names { if n.0.eq_ignore_ascii_case(name) { return false } }
+    if volatile_text(text) { b.volatiles = true }
     b.names.push((name.clone(), text.clone(), NONE))
     for i in 0..b.nodes.len() {
         let n = b.nodes[i]
