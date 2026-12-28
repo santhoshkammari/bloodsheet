@@ -249,3 +249,100 @@ pub fn read(a: zip.Archive) -> book.Book fails { xlsx.Broken } {
     b.settle()
     b
 }
+
+/// Adds one part to a little zip; damaged packages are built the same way real ones are.
+fn add(mut a: zip.Archive, path: str, body: [u8]) {
+    a.put(path, body, .Stored) catch { _ => () }
+}
+
+fn gold_bytes() -> Vec<u8> {
+    let x: Vec<u8> = []
+    x.push_bytes(b"<office:document-content><office:body><office:spreadsheet>")
+    x.push_bytes(b"<table:table table:name=\"Gold\">")
+    x.push_bytes(b"<table:table-row>")
+    x.push_bytes(b"<table:table-cell office:value-type=\"float\" office:value=\"42\"/>")
+    x.push_bytes(b"<table:table-cell office:value-type=\"string\"><text:p>hi &amp; bye</text:p></table:table-cell>")
+    x.push_bytes(b"<table:table-cell office:value-type=\"percentage\" office:value=\"0.5\"/>")
+    x.push_bytes(b"<table:table-cell office:value-type=\"currency\" office:value=\"3.25\"/>")
+    x.push_bytes(b"<table:table-cell office:value-type=\"boolean\" office:boolean-value=\"true\"/>")
+    x.push_bytes(b"<table:table-cell office:value-type=\"date\" office:date-value=\"2024-02-29\"/>")
+    x.push_bytes(b"<table:table-cell office:value-type=\"time\" office:time-value=\"PT12H\"/>")
+    x.push_bytes(b"<table:table-cell office:value-type=\"float\" office:value=\"3\" table:formula=\"of:=1+2\"/>")
+    x.push_bytes(b"<table:table-cell office:value-type=\"float\" office:value=\"7\" table:number-columns-spanned=\"2\"/>")
+    x.push_bytes(b"</table:table-row>")
+    x.push_bytes(b"<table:table-row>")
+    x.push_bytes(b"<table:table-cell office:value-type=\"string\"><text:p>merged</text:p></table:table-cell>")
+    x.push_bytes(b"<table:covered-table-cell/>")
+    x.push_bytes(b"<table:table-cell office:value-type=\"float\" office:value=\"9\" table:number-columns-repeated=\"2\"/>")
+    x.push_bytes(b"</table:table-row>")
+    x.push_bytes(b"</table:table>")
+    x.push_bytes(b"</office:spreadsheet></office:body></office:document-content>")
+    x
+}
+
+test "a crafted ods reads its cells" {
+    provide { std.Unsafe, os.C } {
+        let a = zip.Archive.new()
+        add(mut a, "content.xml", gold_bytes().view_of())
+        let g = ods.read(a)?
+        assert g.sheets.len() == 1 && g.sheets[0].name == "Gold"
+        assert g.show(0, 0, 0).text == "42"
+        assert g.show(0, 0, 1).text == "hi & bye"
+        assert g.show(0, 0, 2).text == "0.5"
+        assert g.show(0, 0, 3).text == "3.25"
+        assert g.show(0, 0, 4).text == "TRUE"
+        assert g.show(0, 0, 5).text == "45351"
+        assert g.show(0, 0, 6).text == "0.5"
+        assert g.show(0, 0, 7).text == "3"
+        assert g.show(0, 0, 8).text == "7"
+        assert g.show(0, 1, 0).text == "merged"
+        assert g.show(0, 1, 2).text == "9" && g.show(0, 1, 3).text == "9"
+    }
+}
+
+test "crafted ods content is read or refused, never trapped" {
+    provide { std.Unsafe, os.C } {
+        // #1 (empty formula-string cell) and #2 (row or cell outside a table) are open
+        // bugs that trap; their paths stay out of this corpus until they are fixed.
+        let no_content = zip.Archive.new()
+        let o: Option<book.Book> = try { .Some(ods.read(no_content)?) } catch { _ => .None }
+        assert o.is_none()
+        let junk = zip.Archive.new()
+        add(mut junk, "content.xml", b"<<< \\x00 not xml \\xff")
+        let o: Option<book.Book> = try { .Some(ods.read(junk)?) } catch { _ => .None }
+        assert o.is_none()
+        let cut = zip.Archive.new()
+        add(mut cut, "content.xml", b"<office:body><office:spreadsheet><table:table table:name=\"S\"><table:table-row><table:table-cell")
+        // Truncated XML is tolerated either way; a trap here would fail this test.
+        let o: Option<book.Book> = try { .Some(ods.read(cut)?) } catch { _ => .None }
+        if o.is_some() { assert o.unwrap_or(book.fresh()).sheets.len() >= 1 }
+        let weird: Vec<u8> = []
+        weird.push_bytes(b"<office:body><office:spreadsheet><table:table table:name=\"W\">")
+        weird.push_bytes(b"<table:table-column table:number-columns-repeated=\"999999999\"/>")
+        weird.push_bytes(b"<table:table-row>")
+        weird.push_bytes(b"<table:table-cell office:value-type=\"complex\" office:value=\"?\"/>")
+        weird.push_bytes(b"<table:table-cell/>")
+        weird.push_bytes(b"<table:table-cell office:value-type=\"date\" office:date-value=\"2026-01\"/>")
+        weird.push_bytes(b"<table:table-cell office:value-type=\"time\" office:time-value=\"garbage\"/>")
+        weird.push_bytes(b"<table:table-cell office:value-type=\"float\" office:value=\"abc\"/>")
+        weird.push_bytes(b"<table:table-cell office:value-type=\"string\"><text:p>a")
+        weird.push_bytes(b"<text:tab/><text:line-break/>b</text:p><office:annotation><text:p>note</text:p></office:annotation></table:table-cell>")
+        weird.push_bytes(b"<table:table-cell office:value-type=\"float\" office:value=\"1\" table:number-columns-repeated=\"999999999\"/>")
+        weird.push_bytes(b"</table:table-row>")
+        weird.push_bytes(b"<table:table-row table:number-rows-repeated=\"2000\">")
+        weird.push_bytes(b"<table:table-cell office:value-type=\"float\" office:value=\"2\"/>")
+        weird.push_bytes(b"</table:table-row>")
+        weird.push_bytes(b"<table:covered-table-cell/>")
+        weird.push_bytes(b"<table:table-row><table:table-cell office:value-type=\"string\" office:string-value=\"\"><text:p/></table:table-cell></table:table-row>")
+        weird.push_bytes(b"</table:table></office:spreadsheet></office:body>")
+        let w = zip.Archive.new()
+        add(mut w, "content.xml", weird.view_of())
+        let g = ods.read(w)?
+        assert g.sheets.len() == 1
+        assert g.show(0, 0, 6).text == "1"
+        let repeated = zip.Archive.new()
+        add(mut repeated, "content.xml", gold_bytes().view_of())
+        let g2 = ods.read(repeated)?
+        assert g2.sheets.len() == 1
+    }
+}

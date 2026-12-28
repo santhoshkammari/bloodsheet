@@ -612,3 +612,95 @@ pub fn write(mut b: book.Book) -> Vec<u8> needs { os.C } fails { Broken } {
     a.put("xl/sharedStrings.xml", sst, .Deflated) catch { _ => { fail bad.clone() } }
     a.to_bytes()
 }
+
+/// Adds one part to a little zip; damaged packages are built the same way real ones are.
+fn pack(mut a: zip.Archive, path: str, body: [u8]) {
+    a.put(path, body, .Stored) catch { _ => () }
+}
+
+test "crafted packages are read or refused, never trapped" {
+    provide { std.Unsafe, os.C } {
+        let a = zip.Archive.new()
+        let o: Option<book.Book> = try { .Some(xlsx.read(a)?) } catch { _ => .None }
+        assert o.is_none()
+        let junk = zip.Archive.new()
+        pack(mut junk, "xl/workbook.xml", b"<<< not xml at all >>>\x00\xff")
+        let o: Option<book.Book> = try { .Some(xlsx.read(junk)?) } catch { _ => .None }
+        assert o.is_none()
+        let no_sheets = zip.Archive.new()
+        pack(mut no_sheets, "xl/workbook.xml", b"<workbook><sheets/></workbook>")
+        let o: Option<book.Book> = try { .Some(xlsx.read(no_sheets)?) } catch { _ => .None }
+        assert o.is_none()
+        let cut_off = zip.Archive.new()
+        pack(mut cut_off, "xl/workbook.xml", b"<workbook><sheets><sheet name=\"S")
+        // Truncated XML is tolerated either way; a trap here would fail this test.
+        let o: Option<book.Book> = try { .Some(xlsx.read(cut_off)?) } catch { _ => .None }
+        if o.is_some() { assert o.unwrap_or(book.fresh()).sheets.len() >= 1 }
+        let wb: Vec<u8> = []
+        wb.push_bytes(b"<workbook><sheets><sheet name=\"S\" sheetId=\"1\" r:id=\"rId1\"/></sheets><definedName name=\"top\">Sheet1!$A$1</definedName></workbook>")
+        let sheet: Vec<u8> = []
+        sheet.push_bytes(b"<worksheet><sheetData>")
+        sheet.push_bytes(b"<row r=\"1\"><c r=\"A1\"><v>5</v></c><c r=\"B1\" t=\"b\"><v>1</v></c><c r=\"C1\" t=\"e\"><v>#DIV/0!</v></c>")
+        sheet.push_bytes(b"<c r=\"D1\" t=\"str\"><v>say &quot;hi&quot; &amp; go</v></c><c r=\"E1\" t=\"d\"><v>2024-05-01T00:00:00</v></c>")
+        sheet.push_bytes(b"<c r=\"F1\"><v>1e400</v></c><c r=\"G1\" t=\"s\"><v>99</v></c><c r=\"H1\" s=\"77\"><v>2</v></c></row>")
+        sheet.push_bytes(b"<row><c r=\"Z3\" s=\"x\"><v>7</v></c></row>")
+        sheet.push_bytes(b"<row r=\"5\"><c><v>1</v></c></row><row r=\"7\"><c r=\"!!\"><v>2</v></c></row>")
+        sheet.push_bytes(b"<col min=\"5\" max=\"2\" width=\"3\"/><mergeCell ref=\"A1:A1\"/><mergeCell ref=\"garbage\"/>")
+        sheet.push_bytes(b"<c r=\"A9\"><f t=\"shared\" si=\"7\"/></c><c r=\"A10\"><f>1+</f><v>2</v></c>")
+        sheet.push_bytes(b"<row r=\"6\"><c r=\"A6\" t=\"d\"><v>1899-12-31T00:00:00</v></c></row>")
+        sheet.push_bytes(b"</sheetData></worksheet>")
+        let good = zip.Archive.new()
+        pack(mut good, "xl/workbook.xml", wb.view_of())
+        pack(mut good, "xl/_rels/workbook.xml.rels", b"<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>")
+        pack(mut good, "xl/worksheets/sheet1.xml", sheet.view_of())
+        let g = xlsx.read(good)?
+        assert g.sheets.len() == 1 && g.sheets[0].name == "S"
+        assert g.show(0, 0, 0).text == "5"
+        assert g.show(0, 0, 1).text == "TRUE"
+        assert g.show(0, 0, 2).text == "#DIV/0!"
+        assert g.show(0, 0, 3).text == "say \"hi\" & go"
+        assert g.show(0, 1, 25).text == "7"
+        assert g.show(0, 4, 0).text == "1"
+        let junk_sheet = zip.Archive.new()
+        pack(mut junk_sheet, "xl/workbook.xml", wb.view_of())
+        pack(mut junk_sheet, "xl/_rels/workbook.xml.rels", b"<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>")
+        pack(mut junk_sheet, "xl/worksheets/sheet1.xml", b"\x01\x02\xff\xfe garbage \x00")
+        let js = xlsx.read(junk_sheet)?
+        assert js.sheets.len() == 1
+        let junk_sst = zip.Archive.new()
+        pack(mut junk_sst, "xl/workbook.xml", wb.view_of())
+        pack(mut junk_sst, "xl/_rels/workbook.xml.rels", b"<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>")
+        pack(mut junk_sst, "xl/worksheets/sheet1.xml", sheet.view_of())
+        pack(mut junk_sst, "xl/sharedStrings.xml", b"<sst><si><t>ok</t></si></sstjunk")
+        let jss = xlsx.read(junk_sst)?
+        assert jss.sheets.len() == 1
+    }
+}
+
+test "a written workbook reads back with its values" {
+    provide { std.Unsafe, os.C } {
+        let b = book.fresh()
+        b.sheets.push(book.Sheet { name: "Second" })
+        b.begin(0, book.Area { r0: 0, c0: 0, r1: 2, c1: 2 })
+        b.enter(0, 0, 0, "hello")
+        b.enter(0, 0, 1, "42")
+        b.enter(0, 0, 2, "a & b <c")
+        b.enter(0, 1, 0, "3.5")
+        b.enter(0, 1, 1, "=1+2")
+        b.enter(0, 2, 0, "TRUE")
+        b.finish()
+        let bytes = xlsx.write(mut b)?
+        assert bytes.len() > 4
+        let a = zip.Archive.from_bytes_with(bytes, xlsx.big())?
+        let g = xlsx.read(a)?
+        assert g.sheets.len() == 2
+        assert g.sheets[0].name == "Sheet1" && g.sheets[1].name == "Second"
+        assert g.show(0, 0, 0).text == "hello"
+        assert g.show(0, 0, 1).text == "42"
+        assert g.show(0, 0, 2).text == "a & b <c"
+        assert g.show(0, 1, 0).text == "3.5"
+        assert g.show(0, 1, 1).text == "3"
+        assert g.show(0, 2, 0).text == "TRUE"
+        assert g.source(0, 1, 1) == "=1+2"
+    }
+}
