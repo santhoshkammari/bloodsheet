@@ -61,6 +61,7 @@ pub struct Window {
     cursor: u8 = 0
     cursors: Vec<u32> = []
     stamp: u32 = 0
+    dead: u32 = 0
 }
 
 @inline fn u16_le(b: [u8], at: u64) -> u16 { b[at].to_u16() | (b[at + 1].to_u16() << 8) }
@@ -444,7 +445,7 @@ fn mods_of(state: u16) -> Mods { Mods { shift: state & 1 != 0, ctrl: state & 4 !
 
 fn is_alpha_sym(s: u32) -> bool { (s >= 0x61 && s <= 0x7a) || (s >= 0xe0 && s <= 0xfe && s != 0xf7) }
 
-fn Window.key(x: Window, code: u8, state: u16) -> (u32, u32) {
+fn Window.key(mut x: Window, code: u8, state: u16) -> (u32, u32) {
     if x.per_code == 0 || code < x.min_code { return (0, 0) }
     let row = (code - x.min_code).to_u64() * x.per_code
     let shift = state & 1 != 0
@@ -456,11 +457,9 @@ fn Window.key(x: Window, code: u8, state: u16) -> (u32, u32) {
     let pad = hi >= 0xff80 && hi <= 0xffbd
     let up = if pad { (state & 0x10 != 0) != shift } else { shift != (state & 2 != 0 && is_alpha_sym(lo)) }
     let sym = if up && hi != 0 { hi } else { lo }
-    let ch: u32 = if (sym >= 0x20 && sym <= 0x7e) || (sym >= 0xa0 && sym <= 0xff) { sym }
-        else if sym & 0xff000000 == 0x01000000 { sym & 0xffffff }
-        else if sym >= 0xffaa && sym <= 0xffb9 { sym - 0xff80 }
-        else if sym == 0x20ac { 0x20ac }
-        else { 0 }
+    let (nd, ch, pre) = ksym.step(x.dead, sym)
+    x.dead = nd
+    if pre != 0 { x.events.push_back(.Key { sym: pre, ch: pre, mods: mods_of(state) }) }
     (sym, ch)
 }
 
