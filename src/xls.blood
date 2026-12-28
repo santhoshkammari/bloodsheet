@@ -161,7 +161,7 @@ pub fn read(d: [u8]) -> book.Book fails { xlsx.Broken } {
             if r.kind == 0x809 { depth += 1; if depth > 1 { b.lose("charts and pictures") } }
             else if r.kind == 0x0a { if depth <= 1 { break }; depth -= 1 }
             else if depth != 1 {}
-            else if r.kind == 0xfd { b.sheets[sh].load(row, c, cell.str_at(std.num.min(base + b4(p, 6), std.num.max(b.pool.ends.len(), 1) - 1)), look) }
+            else if r.kind == 0xfd { let i = base + b4(p, 6); b.sheets[sh].load(row, c, if i < b.pool.ends.len() { cell.str_at(i) } else { cell.EMPTY }, look) }
             else if r.kind == 0x203 && p.len >= 14 { b.sheets[sh].load(row, c, cell.num(std.f64.from_bits(std.bytes.load_u64_le(p, 6))), look) }
             else if r.kind == 0x27e { b.sheets[sh].load(row, c, cell.num(rk(b4(p, 6).to_u32())), look) }
             else if r.kind == 0xbd && p.len >= 6 {
@@ -305,4 +305,49 @@ test "crafted xls records are read or refused, never trapped" {
         let g = xls.read(d.view_of())?
         assert g.sheets.len() == 1 && g.sheets[0].name == "W"
     }
+}
+
+fn trap_brec(mut v: Vec<u8>, kind: u64, body: [u8]) {
+    let n = body.len()
+    v.push_bytes([(kind & 0xff).to_u8(), (kind >> 8).to_u8(), (n & 0xff).to_u8(), (n >> 8).to_u8()])
+    v.push_bytes(body)
+}
+
+/// A tiny workbook: one sheet and one LABELSST cell pointing at `sst_index`.
+fn trap_xls(sst_index: u64, with_sst: bool) -> Vec<u8> {
+    let d: Vec<u8> = []
+    trap_brec(mut d, 0x809, [0, 6, 0, 0])
+    let mark = d.len()
+    trap_brec(mut d, 0x85, [0, 0, 0, 0, 0, 0, 1, 0, 0x53])
+    if with_sst { trap_brec(mut d, 0xfc, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0x41]) }
+    trap_brec(mut d, 0x0a, [])
+    let pos = d.len()
+    d[mark + 4] = (pos & 0xff).to_u8()
+    d[mark + 5] = ((pos >> 8) & 0xff).to_u8()
+    trap_brec(mut d, 0x809, [0, 6, 0, 0])
+    trap_brec(mut d, 0xfd, [0, 0, 0, 0, 0, 0, (sst_index & 0xff).to_u8(), ((sst_index >> 8) & 0xff).to_u8(), ((sst_index >> 16) & 0xff).to_u8(), (sst_index >> 24).to_u8()])
+    trap_brec(mut d, 0x0a, [])
+    d
+}
+
+test "xls: a labelsst index with no pool behind it leaves the cell empty" {
+    let d: [u8] = trap_xls(0, false)
+    let b = xls.read(d) catch { _ => book.fresh() }
+    let v = b.sheets[0].at(0, 0)
+    if cell.kind(v) == cell.STR { let _ = b.pool.str(cell.payload(v)) }
+    assert v == cell.EMPTY
+}
+
+test "xls: a labelsst index past the pool is dropped, not clamped to the last string" {
+    let d: [u8] = trap_xls(5, true)
+    let b = xls.read(d) catch { _ => book.fresh() }
+    let v = b.sheets[0].at(0, 0)
+    assert v == cell.EMPTY
+}
+
+test "xls: a good labelsst index still loads" {
+    let d: [u8] = trap_xls(0, true)
+    let b = xls.read(d) catch { _ => book.fresh() }
+    let v = b.sheets[0].at(0, 0)
+    assert cell.kind(v) == cell.STR && b.pool.str(cell.payload(v)) == "A"
 }
