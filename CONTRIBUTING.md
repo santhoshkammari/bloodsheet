@@ -12,6 +12,7 @@ then put `~/.blood/bin` on your PATH. A newer toolchain refuses older pins on pu
 
 | What | Command |
 |---|---|
+| Restore the pinned dependencies | `blood pkg fetch` |
 | Check types and lint | `blood check` |
 | Unit tests | `blood test` |
 | Build the binary | `blood build --opt 3 -o bloodsheet` |

@@ -15,6 +15,8 @@ jobs:
           V=$(sed -nE 's/.*toolchain: "([0-9.]+)".*/\1/p' package.blood)
           curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$V"
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Fetch dependencies
+        run: blood pkg fetch
       - name: Check
         run: blood check
       - name: Test

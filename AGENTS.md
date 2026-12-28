@@ -4,6 +4,7 @@ A spreadsheet for Linux in [Blood](https://github.com/anomalyco/blood) 0.0.22 (p
 
 ## Commands
 - Build: `blood build --opt 3 -o bloodsheet`
+- After a fresh clone, once: `blood pkg fetch` (the `.blood/` dependency store is git-ignored; `package.lock` pins it).
 - Check and unit tests: `blood check`, `blood test` (23 tests, next to the code). Do not run a build at the same time as a check.
 - Window tests: `python3 tests/ui.py ./bloodsheet [SHOTS_DIR]` (needs Xvfb, xdotool, xclip, ImageMagick, openpyxl). Runs six scenarios with a real mouse and keyboard on private displays.
 - Start time: `python3 bench/start.py ./bloodsheet [FILE]`; add `-gap 0.15` for a CPU that has gone idle.
