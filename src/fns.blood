@@ -912,7 +912,7 @@ test "formulas" {
         let rows: [(str, str, str, str, str); 5] = [("north", "10", "1", "1", "2"), ("South", "20", "2", "2", "4"), ("north", "30", "3", "3", "6"), ("east", "40", "4", "4", "8"), ("", "50", "x", "", "")]
         for i in 0..5u64 { b.enter(0, i, 0, rows[i].0); b.enter(0, i, 1, rows[i].1); b.enter(0, i, 2, rows[i].2); b.enter(0, i, 3, rows[i].3); b.enter(0, i, 4, rows[i].4) }
         b.finish()
-        let cases: [(str, str); 63] = [
+        let cases: [(str, str); 65] = [
             ("=1+2*3^2", "19"), ("=-2^2", "4"), ("=(1+2)*3%", "0.09"), ("=\"a\"&1+1", "a2"), ("=1/0", "#DIV/0!"), ("=0.1+0.2=0.3", "FALSE"), ("=SUM(B1:B5)", "150"), ("=SUM(B:B)", "150")
             ("=AVERAGE(B1:B4)", "25"), ("=COUNT(C1:C5)", "4"), ("=COUNTA(A1:A5)", "4"), ("=COUNTBLANK(A1:A5)", "1"), ("=MAX(B1:B5)-MIN(B1:B5)", "40"), ("=MEDIAN(B1:B4)", "25"), ("=STDEV(B1:B5)", "15.8113883"), ("=LARGE(B1:B5,2)", "40")
             ("=SUMIF(A1:A5,\"NORTH\",B1:B5)", "40"), ("=SUMIF(B1:B5,\">20\")", "120"), ("=SUMIFS(B1:B5,A1:A5,\"north\",C1:C5,\">1\")", "30"), ("=COUNTIF(A1:A5,\"*th\")", "3"), ("=COUNTIF(A1:A5,\"<>north\")", "3"), ("=AVERAGEIF(A1:A5,\"north\",B1:B5)", "20")
@@ -921,6 +921,7 @@ test "formulas" {
             ("=LEFT(\"héllo\",2)", "hé"), ("=MID(\"abcdef\",2,3)", "bcd"), ("=RIGHT(\"abc\",2)", "bc"), ("=LEN(\"héllo\")", "5"), ("=PROPER(\"john o'neil\")", "John O'Neil"), ("=SUBSTITUTE(\"a-b-c\",\"-\",\"+\",2)", "a-b+c"), ("=SEARCH(\"L?o\",\"hello\")", "3"), ("=TEXT(0.256,\"0.0%\")", "25.6%")
             ("=TEXTJOIN(\",\",TRUE,A1:A5)", "north,South,north,east"), ("=TEXTJOIN(1/0,TRUE,\"a\",\"b\")", "#DIV/0!"), ("=TEXTJOIN(\",\",1/0,\"a\",\"b\")", "#DIV/0!"), ("=TEXTJOIN(\",\",TRUE,\"a\",1/0,\"b\")", "#DIV/0!"), ("=YEAR(DATE(2024,2,29))", "2024"), ("=DAY(EOMONTH(DATE(2024,1,15),1))", "29"), ("=WEEKDAY(DATE(2024,2,29))", "5"), ("=ROUND(PMT(0.05/12,360,200000),2)", "-1073.64"), ("=ROW()", "51"), ("=NOPE(1)", "#NAME?"), ("=SUM(", "?")
             ("=1=1", "TRUE"), ("=\"a\"=\"A\"", "TRUE"), ("=F51", "#CIRC!"), ("=RANK(20,B1:B5)", "4"), ("=NETWORKDAYS(DATE(2024,2,26),DATE(2024,3,3))", "5"), ("=CEILING(0.3,0.1)", "0.3")
+            ("=A1048577", "#REF!"), ("=A1:B1048577", "#REF!")
             ("=CORREL(D1:D4,E1:E4)", "1"), ("=CORREL(D1:D3,E1:E4)", "#N/A")
         ]
         let bad: Vec<str> = []
