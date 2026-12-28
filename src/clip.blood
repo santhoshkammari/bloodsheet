@@ -21,9 +21,19 @@ pub fn App.copy_cells(mut a: App, cut: bool) needs { os.C } {
         out.push(10)
     }
     if z.one() && out.len() > 0 { out.truncate(out.len() - 1) }
-    if out.len() > 16000000 { a.say("Copied. Other apps can take at most 16 MB, so paste it here.") }
+    // serve_clip hands the text over only while it fits one request; warn there, with the real number.
+    if a.clip_cap > 0 && out.len() + 64 >= a.clip_cap {
+        a.say("Copied. Other apps can take at most ${size_str(a.clip_cap.saturating_sub(65))}, so paste it here.")
+    }
     a.offer = .Some(std.text.from_utf8_lossy(out))
     a.clip = .Some(Clip { sheet: sh, a: z, cut })
+}
+
+/// A byte count in the words a person would use.
+fn size_str(n: u64) -> str {
+    if n < 1000000 { "${numfmt.format((n / 1024).to_f64(), "#,##0").text} KB" }
+    else if n < 1000000000 { "${numfmt.format((n.to_f64() / 1048576.0 * 10.0).round() / 10.0, "#,##0.0").text} MB" }
+    else { "${numfmt.format((n.to_f64() / 1000000000.0 * 10.0).round() / 10.0, "#,##0.0").text} GB" }
 }
 
 /// Pastes cells copied here, repeated when the selection is a multiple of them.
@@ -307,5 +317,28 @@ test "copying, moving and filling" {
         a.paste_text("x\t\"two\nlines\"\r\n5%\t=1+1\n")
         assert a.b.show(0, 30, 1).text == "two\nlines" && a.b.show(0, 31, 0).text == "5%" && a.b.show(0, 31, 1).text == "2"
         assert a.sel.r1 == 31 && a.sel.c1 == 1
+    }
+}
+
+test "copy warns when other apps cannot take it" {
+    provide { std.Unsafe, os.C, std.sys.Host } {
+        let a = App.new(Pen { c: gfx.Canvas.new(1366, 700) }, book.fresh())
+        a.layout()
+        // 2,000 rows of 5 numbers: about 110 KB of text, past the 100,000-byte cap below.
+        let row = "1234567890\t1234567890\t1234567890\t1234567890\t1234567890\n"
+        let big = ""
+        for _ in 0..2000 { big = "${big}${row}" }
+        a.paste_text(big)
+        a.select(0, 0, 1999, 4)
+        // A connection without BIG-REQUESTS: other apps can take at most 100,000 bytes.
+        a.clip_cap = 100000
+        a.copy_cells(false)
+        assert (a.offer ?? "").len > 100000
+        assert a.toast.len > 0 && a.toast.contains("KB") && !a.toast.contains("16 MB")
+        // The same copy on a big-requests connection: no warning.
+        a.toast = ""
+        a.clip_cap = 16777212
+        a.copy_cells(false)
+        assert a.toast.len == 0
     }
 }
