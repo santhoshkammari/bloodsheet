@@ -61,8 +61,8 @@ experiment with repro file, or dead).
 | v1 | ragged CSV: width frozen at 64 rows, save drops columns | csv.blood:74 book.blood:248 files.blood:117 | silent-wrong | EXPERIMENT: convert drops 3,4,5; issue #8 |
 | v2 | UTF-16 quote toggle differs from UTF-8 path | files.blood:79 vs csv.blood:165 | silent-wrong | EXPERIMENT: whole file one cell; issue #9 |
 | v3 | parquet field ids off by one -> all empty | parquet.blood:222 | silent-wrong | EXPERIMENT DEAD: pyarrow files (dict+plain, snappy+none) read correctly |
-| v4 | DataPageV2 ignores definition levels | parquet.blood:220 | silent-wrong | held (needs V2 fixture) |
-| v5 | varint 10-byte no overflow check | parquet.blood:11 | silent-wrong | held |
+| v4 | DataPageV2 ignores definition levels | parquet.blood:220 | silent-wrong | held: pyarrow here cannot write V2; needs hand-crafted fixture |
+| v5 | varint 10-byte no overflow check | parquet.blood:11 | silent-wrong | held: hand-crafted thrift needed, low value |
 | v6 | JSON BOM check tests first byte only | json.blood:60 | silent-wrong | EXPERIMENT DEAD: BOM json == clean json; valid JSON never starts 0xef |
 | v7 | json parsed twice on open | json.blood:62 | cosmetic | held |
 | v8 | single row > 1 GiB truncated | csv.blood:216 | silent-wrong | held (extreme edge; read cap 1<<30) |
@@ -112,4 +112,5 @@ blank · #7 TODAY/NOW stale · #8 ragged CSV data loss · #9 UTF-16 quote swallo
 #10 TEXTJOIN error separator · #11 coercion + arity · #12 comparison fuzz · #13 arg() -1 ·
 #14 CORREL sizes · #15 row past limit · #16 cross-sheet cut wipes undo · #17 cut leaves
 merges · #18 xlsx row/col limits · #19 --convert drops sheets · #20 percent round-trip ·
-#21 save/convert message polish · #22 save-past-CSV-end panic · #23 defined-name scope
+#21 save/convert message polish · #22 save-past-CSV-end panic · #23 defined-name scope ·
+#24 json/jsonl whole-read · #25 test-coverage gap (readers+calc untested)
