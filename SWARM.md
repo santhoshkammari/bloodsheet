@@ -5,8 +5,8 @@ carries `file:line` + a repro recipe. Synthesis resolves contradictions; then ex
 reproduce the strongest claims; then confirmed bugs become GitHub issues.
 
 Wave 1 (readers + calc + editing) done. Wave 2 cast: save writers, clipboard, X11/input,
-filter/find + number formats. Claims below: verdict = how it was settled (code-read,
-experiment with repro file, or dead).
+filter/find + number formats — both waves complete, every claim settled below. Claims
+below: verdict = how it was settled (code-read, experiment with repro file, or dead).
 
 ## Seek questions
 
@@ -111,6 +111,12 @@ experiment with repro file, or dead).
 | i4 | row/col drag to zero size | input.blood:453 | low | Xvfb probe; issue #35 |
 | i5 | scrollbar track click jumps, does not page | input.blood:277-287 | low | Xvfb probe; issue #35 |
 
+| w1 | _NET_WM_PID + WM_HINTS never set | x11.blood:24,249 | low | xprop verified on Xvfb :83; issue #36 |
+| w2 | flush drops unsent requests; EINTR/EAGAIN fatal | x11.blood:166,94 os.blood:61 | medium | code-read; issue #37 |
+| w3 | Unmap/Map ignored, renders into iconified window | x11.blood:450 | low | held: no crash, cosmetic pause only |
+| w4 | stray SelectionNotify truncates INCR paste | x11.blood:498 | low(latent) | held: owner must send two notifies, narrow race |
+| w5 | app event deque unbounded vs SendEvent flood | x11.blood:519 | low | held: local trusted boundary; flood survived |
+
 ## Experiments
 
 | claim | experiment | result |
@@ -133,6 +139,7 @@ experiment with repro file, or dead).
 | v6 | BOM vs clean json | identical — dead |
 | e5 | SQRT(-1), 0/0, 1e308*10, LOG(-1) | all proper errors, NaN never enters a cell |
 | k1 | tests/ui.py full suite (6 scenarios) | ALL PASS incl. external xclip paste |
+| w-pos | WM wire formats: SetSelectionOwner, ConvertSelection, offsets, WM_DELETE dialog, 1x1 resize | all verified correct end-to-end on Xvfb :83 |
 
 ## Issues filed
 
@@ -147,5 +154,19 @@ merges · #18 xlsx row/col limits · #19 --convert drops sheets · #20 percent r
 #26 256KB external-copy cap · #27 INCR spec deviations ·
 #28 percent-entry semantics · #29 replace re-parse · #30 entry edges · #31 filter display-text collapse ·
 #32 drag without pointer grab · #33 dead keys / dropped keysyms · #34 triple-click selection ·
-#35 input polish (zero-size drag, track paging)
+#35 input polish (zero-size drag, track paging) · #36 WM properties · #37 X socket I/O robustness
+
+## Synthesis
+
+Two waves, nine reviewers (readers, csv/parquet, calc, editing, save, clipboard,
+filter/formats, input, WM — X11 split in two after output-limit deaths), all claims
+settled by experiment, code-read against a repro, or explicitly held. 37 issues filed
+(#1-#37): 33 bugs, 4 enhancements (#21, #24, #25, #35). Dead on experiment: parquet
+field-ids, deep-chain overflow, JSON BOM, block-cache-uncapped (ring of 8), NaN
+reachable, external paste broken. Skipped: self-ref name (Excel agrees).
+
+Pattern behind the file: the binary readers (xlsx/ods/xlsb/xls) and calc carry every
+crash and most silent-wrong bugs, and none of them has a unit test (#25). The GUI
+layers (clipboard, WM, input) are spec-deviations and latent races rather than
+crashes — the wire formats themselves verified correct end-to-end.
 #31 filter drops blanks · #32 format-literal split
