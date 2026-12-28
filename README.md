@@ -1,5 +1,7 @@
 # Bloodsheet
 
+![Bloodsheet icon](linux/bloodsheet.svg)
+
 A spreadsheet for Linux that looks like Excel online, starts in milliseconds and opens a 10-million-row CSV in about 11 MB of memory. Written in [Blood](https://github.com/anomalyco/blood).
 
 ![Bloodsheet with a filter list open](docs/filter.png)
