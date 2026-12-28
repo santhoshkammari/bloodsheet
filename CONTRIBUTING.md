@@ -19,6 +19,7 @@ then put `~/.blood/bin` on your PATH. A newer toolchain refuses older pins on pu
 | Window scenarios (needs Xvfb, xdotool, xclip, ImageMagick, openpyxl) | `python3 tests/ui.py ./bloodsheet` |
 | Start-time bench | `python3 bench/start.py ./bloodsheet [FILE]` |
 | Big-CSV bench | `python3 bench/make.py ROWS OUT.csv` then `python3 bench/big.py ./bloodsheet OUT.csv` |
+| Showcase pictures | `python3 tools/shots.py ./bloodsheet docs` |
 
 Never run a build at the same time as a check; the incremental cache does not like it.
 

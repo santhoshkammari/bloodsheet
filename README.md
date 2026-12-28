@@ -15,6 +15,12 @@
 
 ![Time to ready and memory in use: Bloodsheet vs Gnumeric and LibreOffice on the same laptop](docs/bench.png)
 
+<p align="center">
+  <img src="docs/look-sheet.png" width="31%" alt="The sheet: ribbon, formula bar, live formulas">
+  <img src="docs/look-formula.png" width="31%" alt="Editing a formula, referenced cells colour-coded">
+  <img src="docs/look-suggest.png" width="31%" alt="Function suggestions while typing">
+</p>
+
 <p align="center">Also: 6 ms to an empty window · 8 ms to a 1,000,000-row CSV · a 10,000,000-row CSV edited and saved at 12 MB.</p>
 
 **Install** — [release tarball](https://github.com/santhoshkammari/bloodsheet/releases) or `git clone` + `./install.sh`. Opens xlsx, xlsb, xls, ods, csv, tsv, json, jsonl, parquet; saves xlsx, csv, tsv.
