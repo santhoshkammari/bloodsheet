@@ -156,7 +156,10 @@ fn write_text(mut b: book.Book, sh: u64, sep: u8, fd: i32) -> bool needs { os.C 
 pub fn save(mut b: book.Book, path0: str) needs { os.C, std.sys.Fs } fails { xlsx.Broken } {
     let kind = ext(path0)
     let sep: u8 = if kind == "csv" { 44 } else if kind == "tsv" || kind == "tab" || kind == "txt" { 9 } else { 0 }
-    if sep == 0 && kind != "xlsx" { fail xlsx.Broken { why: "Save as .xlsx, .csv or .tsv; .$kind files can only be opened." } }
+    if sep == 0 && kind != "xlsx" {
+        let tail = if kind.len() > 0 { "; .$kind files can only be opened." } else { "." }
+        fail xlsx.Broken { why: "Save as .xlsx, .csv or .tsv$tail" }
+    }
     let own = b.sheets[b.active].file
     if own.len() > 0 && (kind == "txt" || (kind == "csv" && own[0].sep != 9)) { sep = own[0].sep }
     let path = std.sys.Fs.resolve(path0) catch { _ => path0.clone() }
@@ -173,5 +176,32 @@ pub fn save(mut b: book.Book, path0: str) needs { os.C, std.sys.Fs } fails { xls
         std.sys.Fs.remove(part) catch { _ => () }
         fail xlsx.Broken { why: "The disk is full or not writable. The old file is unchanged." }
     }
-    std.sys.Fs.rename(part, path) catch { _ => { fail xlsx.Broken { why: "Cannot replace ${leaf(path)}." } } }
+    std.sys.Fs.rename(part, path) catch { _ => { std.sys.Fs.remove(part) catch { _ => () }; fail xlsx.Broken { why: "Cannot replace ${leaf(path)}." } } }
+}
+
+test "saving names the kind it wants, and drops the clause when there is none" {
+    provide { std.Unsafe, os.C, std.sys.SystemFs } {
+        let b = book.fresh()
+        let got: str = ""
+        try { save(mut b, "out")? } catch { xlsx.Broken { why } => got = why }
+        assert got == "Save as .xlsx, .csv or .tsv."
+        let b2 = book.fresh()
+        let got2: str = ""
+        try { save(mut b2, "out.bin")? } catch { xlsx.Broken { why } => got2 = why }
+        assert got2 == "Save as .xlsx, .csv or .tsv; .bin files can only be opened."
+    }
+}
+
+test "a failed rename leaves no .part behind" {
+    provide { std.Unsafe, os.C, std.sys.SystemFs } {
+        let dir = "/tmp/bloodsheet-issue21"
+        std.sys.Fs.remove_tree(dir) catch { _ => () }
+        std.sys.Fs.make_dir_all("${dir}/out.csv") catch { _ => () }
+        let b = book.fresh()
+        let got: str = ""
+        try { save(mut b, "${dir}/out.csv")? } catch { xlsx.Broken { why } => got = why }
+        assert got == "Cannot replace out.csv."
+        assert !(std.sys.Fs.exists("${dir}/out.csv.part") ?? false)
+        std.sys.Fs.remove_tree(dir) catch { _ => () }
+    }
 }

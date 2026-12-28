@@ -31,11 +31,18 @@ pub fn run(args: Vec<str>) -> Option<u8> needs { os.C, std.sys.Fs, std.sys.Stdio
     if args.len() < 1 { return .None }
     let a = args[0].clone()
     try {
-        if a == "--convert" && args.len() == 3 {
-            let b = files.open(args[1])?
-            files.save(mut b, args[2])?
-            for l in b.lost { std.sys.Stdio.eprintln("not kept: $l") }
-            return .Some(0)
+        if a == "--convert" {
+            if args.len() == 3 {
+                let b = files.open(args[1])?
+                files.save(mut b, args[2])?
+                for l in b.lost { std.sys.Stdio.eprintln("not kept: $l") }
+                return .Some(0)
+            }
+            let why = if args.len() < 2 { "--convert needs an input file and an output file." }
+                else if args.len() == 2 { "--convert: missing the output file." }
+                else { "--convert takes one input file and one output file." }
+            std.sys.Stdio.eprintln(why)
+            return .Some(2)
         }
         if a == "--cells" && args.len() == 2 { let b = files.open(args[1])?; cells(mut b); return .Some(0) }
         if a == "--version" { say("bloodsheet 0.2.0"); return .Some(0) }
@@ -48,3 +55,22 @@ pub fn run(args: Vec<str>) -> Option<u8> needs { os.C, std.sys.Fs, std.sys.Stdio
 }
 
 fn say(s: str) needs { os.C } { let _ = os.write_all(1, "$s\n") }
+
+test "bad --convert arguments name the missing file" {
+    provide { std.Unsafe, os.C, std.sys.SystemFs, std.sys.Stdio.Capture } {
+        let args: Vec<str> = ["--convert", "in.csv"]
+        assert run(args) is .Some(2)
+        let err = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert err.contains("output")
+        std.sys.Stdio.CaptureControl.clear_stderr()
+        let two: Vec<str> = ["--convert"]
+        assert run(two) is .Some(2)
+        let err2 = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert err2.contains("input") && err2.contains("output")
+        std.sys.Stdio.CaptureControl.clear_stderr()
+        let four: Vec<str> = ["--convert", "in.csv", "out.csv", "extra"]
+        assert run(four) is .Some(2)
+        let err3 = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert err3.contains("one input") && err3.contains("one output")
+    }
+}
