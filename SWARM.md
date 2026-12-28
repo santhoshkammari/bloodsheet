@@ -105,6 +105,12 @@ experiment with repro file, or dead).
 | f9 | entry accepts 1e999 (inf) and 9999,999 | entry.blood:21,78 | silent-wrong | code-read; issue #30 |
 | f10 | lower() length change silently disables case-insensitive replace | seek.blood:89 | cosmetic(latent) | code-read: guard falls back to case-sensitive; held |
 
+| i1 | no pointer grab; release outside lost, re-entry selects whole grid | input.blood:404 x11.blood | high | Xvfb screenshots + code-read; issue #32 |
+| i2 | triple-click empties text selection; no line select | input.blood:244,312 | medium | Xvfb probe: xclip empty; issue #34 |
+| i3 | dead keys literal; keysyms above Latin-1 insert nothing | x11.blood:442,470 input.blood:95 | high | Xvfb us-intl probe; issue #33 |
+| i4 | row/col drag to zero size | input.blood:453 | low | Xvfb probe; issue #35 |
+| i5 | scrollbar track click jumps, does not page | input.blood:277-287 | low | Xvfb probe; issue #35 |
+
 ## Experiments
 
 | claim | experiment | result |
@@ -139,5 +145,7 @@ merges · #18 xlsx row/col limits · #19 --convert drops sheets · #20 percent r
 #21 save/convert message polish · #22 save-past-CSV-end panic · #23 defined-name scope ·
 #24 json/jsonl whole-read · #25 test-coverage gap (readers+calc untested) ·
 #26 256KB external-copy cap · #27 INCR spec deviations ·
-#28 percent-entry semantics · #29 replace re-parse · #30 entry edges · #31 filter display-text collapse
+#28 percent-entry semantics · #29 replace re-parse · #30 entry edges · #31 filter display-text collapse ·
+#32 drag without pointer grab · #33 dead keys / dropped keysyms · #34 triple-click selection ·
+#35 input polish (zero-size drag, track paging)
 #31 filter drops blanks · #32 format-literal split
