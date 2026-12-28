@@ -378,7 +378,7 @@ pub fn read(a: zip.Archive) -> book.Book fails { Broken } {
         else if xml.is(x, t, b"definedName") && !t.close && !t.empty {
             let e = std.bytes.find_byte(x, t.end, x.len, 60)
             let name = xml.text(xml.attr(x, t, b"name"))
-            if !name.starts_with("_xlnm.") { b.names.push((name, xml.text(x[t.end..e]), book.NONE)) }
+            if !name.starts_with("_xlnm.") { let text = xml.text(x[t.end..e]); if calc.volatile_text(text) { b.volatiles = true }; b.names.push((name, text, book.NONE)) }
         }
         t = xml.next(x, t.end)
     }

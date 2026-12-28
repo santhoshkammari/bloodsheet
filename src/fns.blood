@@ -906,6 +906,37 @@ test "formulas" {
     }
 }
 
+test "TODAY and NOW refresh when the clock moves, with no edit between" {
+    provide { std.Unsafe, os.C } {
+        let b = book.fresh()
+        b.begin(0, book.Area { r0: 0, c0: 0, r1: 1, c1: 0 })
+        assert b.enter(0, 0, 0, "=TODAY()")
+        assert b.enter(0, 1, 0, "=NOW()")
+        b.finish()
+        assert b.volatiles
+        b.clock(45000.25)
+        let day = b.show(0, 0, 0).text
+        let now = b.show(0, 1, 0).text
+        assert day == "45000" && now == "45000.25"
+        // A day and three quarters on, with no edit in between: the clock alone must move them.
+        b.clock(45001.75)
+        let bad: Vec<str> = []
+        if b.show(0, 0, 0).text != "45001" { bad.push("TODAY stayed $day after the clock moved a day") }
+        if b.show(0, 1, 0).text != "45001.75" { bad.push("NOW stayed $now after the clock moved") }
+        if bad.len() > 0 { let shown = dbg(std.text.join(bad, " | ")) }
+        assert bad.len() == 0
+        // A book that never reads the clock does not pay for the tick.
+        let plain = book.fresh()
+        plain.begin(0, book.Area { r0: 0, c0: 0, r1: 0, c1: 0 })
+        assert plain.enter(0, 0, 0, "=1+1")
+        plain.finish()
+        assert !plain.volatiles && plain.show(0, 0, 0).text == "2"
+        let e = plain.epoch
+        plain.clock(46000.0)
+        assert plain.epoch == e && plain.now == 46000.0
+    }
+}
+
 test "formulas past the guard show #NAME?, never blank" {
     provide { std.Unsafe, os.C } {
         let b = book.fresh()

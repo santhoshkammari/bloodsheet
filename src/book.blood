@@ -133,6 +133,8 @@ pub struct Book {
     /// Parts of the file that cannot be kept, for a warning before saving over it.
     lost: Vec<str> = []
     now: f64 = 0.0
+    /// True once some formula or name can read the clock; the clock then keeps them fresh.
+    volatiles: bool = false
     seed: u64 = 0x9e3779b97f4a7c15
 }
 
@@ -143,6 +145,12 @@ pub fn fresh() -> Book {
 }
 
 pub fn Book.lose(mut b: Book, what: str) { if !b.lost.contains(what) { b.lost.push(what.clone()) } }
+
+/// The wall clock moved to `now` (Excel serial days). Formulas that read the clock start over.
+pub fn Book.clock(mut b: Book, now: f64) {
+    b.now = now
+    if b.volatiles { b.epoch += 1 }
+}
 
 /// Last checks after a file was read.
 pub fn Book.settle(mut b: Book) {
