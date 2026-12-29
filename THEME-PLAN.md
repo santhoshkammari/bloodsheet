@@ -100,6 +100,35 @@ struct definitions.
 
 ## Rules
 
+## Unit split (follow this exactly)
+
+- **Branch A — core + chrome + icons** (one worker, files: `src/theme.blood` (new),
+  `src/pen.blood`, `src/chrome.blood`, `src/loop.blood`, `src/icon.blood`,
+  `src/app.blood`, `src/cmd.blood`, `src/act.blood`, `src/main.blood`):
+  Theme struct + the five themes + load/save `~/.config/bloodsheet/theme` +
+  `a.th` field on App + `Theme` commands (`.ThemeMenu`, `.SetTheme` with `n` =
+  theme index) + picker in the View ribbon tab + every UI literal in
+  chrome/loop/pen/app to theme fields. Icon tinting: in `Pen.icon_in`, when
+  `color == PLAIN`, remap layer colours for dark themes: `0x424242` (the
+  default stroke) becomes `a.th.ink`-family light (`0xd0d0d0` on dark/midnight/
+  grey, `0xe6e6e6` on amoled — put `icon_ink` in Theme); other baked colours
+  stay. The bake cache key must include the theme so switching re-bakes.
+- **Branch B — grid + cell + sheet chrome** (one worker, files: `src/grid.blood`,
+  `src/cell.blood`, `src/edit.blood`): grid paper, GRIDLINE, HEAD, HEAD_ON,
+  header text, freeze borders, scrollbars, sheet tabs, formula-bar cell
+  preview (edit.blood line ~254: default cell fill on screen becomes
+  `th.sheet`), selection handle square (line ~276) to `th.float`. Do NOT touch
+  REFS (line 7), user Look fills, GREEN selection tints.
+- **Branch C — popup + box + dialogs** (one worker, files: `src/popup.blood`,
+  `src/box.blood`): menus, popups, dialogs, find/replace boxes, colour palette
+  popup chrome (the PALETTE swatches themselves stay), checkboxes, buttons —
+  all `0xffffff`/`0xe3e3e3`/`0xd5ebdf`/scrollbar literals to theme fields.
+
+All three workers add their file changes only; nobody edits another's files.
+Branch A owns `src/theme.blood` and creates it first — B and C read it but
+never write it. If B or C need a Theme field that A has not defined yet, use
+the field list from this plan as-is (it is final).
+
 - Do NOT touch: cell/user content colours (Look.fill, Look.color, REFS in
   grid.blood line 7, PALETTE in cmd.blood and xlsx.blood, numfmt.blood names,
   font rendering of user text — user text keeps its own colour; only the
