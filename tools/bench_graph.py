@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render the README benchmark graph and docs/bench.md from docs/bench-data.json.
 
-Vertical grouped bars, one accent colour for Bloodsheet, grey for the others, the
+Vertical grouped bars, one colour per app (green, blue, purple), the
 number written on every bar. Four panels: time to ready, memory in use, a small
 workbook conversion, installed size. The JSON holds measured numbers:
   cases / labels:      open scenarios, in chart order
@@ -32,7 +32,6 @@ MD = os.path.join(ROOT, "docs", "bench.md")
 APPS = ["bloodsheet", "gnumeric", "libreoffice"]
 NAMES = {"bloodsheet": "Bloodsheet", "gnumeric": "Gnumeric", "libreoffice": "LibreOffice Calc"}
 COLORS = {"bloodsheet": "#1a7f37", "gnumeric": "#0969da", "libreoffice": "#8250df"}
-GREEN = "#1a7f37"
 
 
 def fmt_time(v):
@@ -58,7 +57,7 @@ def grouped(ax, series, cases, labels, fmt, title, short=None):
             ax.annotate(fmt(v), (x, v), textcoords="offset points", xytext=(0, 3),
                         ha="center", fontsize=8,
                         fontweight="bold" if app == "bloodsheet" else "normal",
-                        color=GREEN if app == "bloodsheet" else "#444")
+                        color=COLORS[app])
     ax.set_xticks(range(len(cases)), d_labels, fontsize=9)
     ax.set_yscale("log")
     vals = [v for a in series.values() for v in a.values() if v]
@@ -67,8 +66,8 @@ def grouped(ax, series, cases, labels, fmt, title, short=None):
         for i, app in enumerate(APPS):
             if series[app].get(case) is None:
                 ax.text(gi + (i - 1) * width, ax.get_ylim()[0] * 1.05, "n/a", ha="center",
-                        va="bottom", fontsize=7.5, color="#999")
-    ax.set_title(title, fontsize=10.5, loc="left", color="#333")
+                        va="bottom", fontsize=7.5, color="#6e7781")
+    ax.set_title(title, fontsize=10.5, loc="left", color="#1f2328")
     ax.grid(axis="y", alpha=.25, linewidth=.6)
     for s in ("top", "right"):
         ax.spines[s].set_visible(False)
@@ -85,11 +84,11 @@ def single(ax, series, fmt, title):
         ax.annotate(fmt(v), (i, v), textcoords="offset points", xytext=(0, 3),
                     ha="center", fontsize=8.5,
                     fontweight="bold" if app == "bloodsheet" else "normal",
-                    color=GREEN if app == "bloodsheet" else "#444")
+                    color=COLORS[app])
     ax.set_xticks(range(len(APPS)), [NAMES[a] for a in APPS], fontsize=9)
     ax.set_yscale("log")
     ax.set_ylim(top=max(v for v in series.values() if v) * 30)
-    ax.set_title(title, fontsize=10.5, loc="left", color="#333")
+    ax.set_title(title, fontsize=10.5, loc="left", color="#1f2328")
     ax.grid(axis="y", alpha=.25, linewidth=.6)
     for s in ("top", "right"):
         ax.spines[s].set_visible(False)
@@ -126,7 +125,7 @@ def main():
     fig.legend(handles, [NAMES[a] for a in APPS], loc="lower center", bbox_to_anchor=(.5, .015),
                ncol=3, frameon=False, fontsize=9)
     fig.suptitle(headline(d), fontsize=13, fontweight="bold", y=.985)
-    fig.text(.5, .062, d.get("foot", ""), ha="center", fontsize=7.5, color="#777")
+    fig.text(.5, .062, d.get("foot", ""), ha="center", fontsize=7.5, color="#57606a")
     fig.tight_layout(rect=(0, .105, 1, .935))
     fig.savefig(PNG, dpi=150, bbox_inches="tight")
 
