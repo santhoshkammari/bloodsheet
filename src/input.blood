@@ -298,8 +298,11 @@ pub fn App.press(mut a: App, x: i64, y: i64, button: u8, m: x11.Mods, time: u32)
         if t.c == .ToSheet && !on_pop {
             if right { a.run(t); a.open_pop(.SheetMenu, a.under_x, a.under_y - 24); return }
             if a.twice && t.n == a.b.active { a.run(Act { c: .RenameSheet }); return }
-            // The press arms a drag; a plain click still switches on the release.
+            a.run(t)
+            // The switch may be refused, or a formula may be picking cells there: no drag then.
+            if a.editing || a.b.active != t.n { return }
             a.drag = .Tab
+            a.tab_at = .None
             a.grab_i = t.n
             a.grab = x
             return
@@ -502,7 +505,7 @@ const MIN_ROW_PX: i64 = 4
 const MIN_COL_PX: i64 = 8
 
 /// The place of a sheet among the visible tabs.
-fn App.tab_index(a: App, sh: u64) -> u64 {
+pub fn App.tab_index(a: App, sh: u64) -> u64 {
     let j: u64 = 0
     for i in 0..sh { if !a.b.sheets[i].hidden { j += 1 } }
     j
@@ -540,19 +543,15 @@ pub fn App.dragged(mut a: App, x: i64, y: i64) needs { os.C } {
             a.left = (std.num.clamp(x - a.grab - a.gx, 0, room) * std.num.max(far, 1) / room).to_u64()
         }
         .Tab => {
-            // The gap the pointer aims for, among the visible tabs.
-            let i = a.hit_at(x, y)
-            let gap: u64 = 0xffffffff
-            if i < a.p.hits.len() && a.p.hits[i].act.c == .ToSheet {
-                let n = a.p.hits[i].act.n
-                let cx = a.p.hits[i].x + a.p.hits[i].w / 2
-                gap = if x < cx { n } else { n + 1 }
-            } else if y >= a.gb && x >= 72 {
-                // Past the last tab: the gap after the last visible one.
-                let j = a.tab_index(a.b.active)
-                gap = j + 1
-            }
-            a.tab_at = if gap == 0xffffffff { .None } else { .Some(gap) }
+            // A click that shakes a little is still a click.
+            if a.tab_at is .None && (x - a.grab).abs() < a.p.px(6) { return }
+            // The gap the pointer aims for, as the sheet it would go before.
+            let gap: Option<u64> = .None
+            if y >= a.gb { for h in a.p.hits { if h.act.c == .ToSheet {
+                if gap is .None { gap = .Some(h.act.n) }
+                if x >= h.x + h.w / 2 { gap = .Some(h.act.n + 1) }
+            } } }
+            a.tab_at = gap
         }
         .Text => {
             let i = a.grab_i
@@ -591,14 +590,13 @@ pub fn App.released(mut a: App, x: i64, y: i64, ctrl: bool) needs { os.C, std.sy
         .Tab => {
             let at = a.tab_at
             a.tab_at = .None
-            if at is .Some(g) && g != a.tab_index(a.grab_i) {
-                // A drag across the tabs: renumber the references and keep it all consistent.
-                let from = a.grab_i
-                let from_i = a.tab_index(from)
-                let to = if g <= from_i { g } else { g - 1 }
+            let from = a.grab_i
+            // The gaps on either side of the tab are where it already is.
+            if at is .Some(g) { if a.tab_index(g) != a.tab_index(from) && a.tab_index(g) != a.tab_index(from) + 1 {
+                let to = if g <= from { g } else { g - 1 }
                 a.b.move_sheet(from, to)
-                a.moved_sheets(g)
-            } else { a.run(Act { c: .ToSheet, n: a.grab_i }) }
+                a.moved_sheets(to)
+            } }
         }
         .FillTo => { let z = a.sel; let to = a.fill_to; a.fill(z, to, !ctrl) }
         .WideCol | .TallRow => {
@@ -713,5 +711,25 @@ test "dragging a sheet tab reorders the sheets and renumbers the references" {
         assert a.drag is .Tab
         a.moved(x2, y2, false)
         assert a.b.active == 1 && a.b.sheets[0].name == "Sheet3" && a.b.sheets[1].name == "Sheet1"
+        // A shaky click is still a click.
+        a.press(x2, y2, 1, m, 6000)
+        a.moved(x2 + 4, y2, true)
+        assert a.tab_at is .None
+        a.moved(x2 + 4, y2, false)
+        assert a.b.active == 1 && a.b.sheets[1].name == "Sheet1"
+        // To the far right: the moved sheet ends last and stays the active one.
+        a.press(x2, y2, 1, m, 9000)
+        a.moved(1200, y2, true)
+        assert a.tab_at == .Some(3)
+        a.moved(1200, y2, false)
+        assert a.b.sheets[2].name == "Sheet1" && a.b.active == 2
+        // Over a hidden sheet: Sheet1 lands before Sheet3, and Sheet2 stays hidden.
+        a.b.sheets[1].hidden = true
+        a.frame()
+        for h in a.p.hits { if h.act.c == .ToSheet && h.act.n == 2 { x2 = h.x + h.w / 2 } }
+        a.press(x2, y2, 1, m, 12000)
+        a.moved(74, y2, true)
+        a.moved(74, y2, false)
+        assert a.b.sheets[0].name == "Sheet1" && a.b.sheets[1].name == "Sheet3" && a.b.sheets[2].hidden && a.b.active == 0
     }
 }
