@@ -56,7 +56,7 @@ pub fn Pen.panel(mut p: Pen, x: i64, y: i64, w: i64, h: i64, r: i64, fill: u32, 
 /// A floating box with a soft shadow.
 pub fn Pen.float(mut p: Pen, x: i64, y: i64, w: i64, h: i64) {
     for i in 1..5i64 { let a = p.px(x) - i; let b = p.px(y) - i + 2; p.c.tint(a, b, p.px(w) + 2 * i, p.px(h) + 2 * i, 0, 7) }
-    p.panel(x, y, w, h, 4, 0xffffff, 0xc8c8c8)
+    p.panel(x, y, w, h, 4, p.th.float, p.th.float_line)
 }
 
 pub fn Pen.style(p: Pen, face: u64, size: f64) -> font.Style { font.style(face, size * p.k) }
@@ -93,7 +93,7 @@ pub fn Pen.fit(mut p: Pen, x: i64, y: i64, w: i64, s: str, size: f64, face: u64,
 }
 
 /// An icon with its top left corner at x, y.
-pub fn Pen.icon(mut p: Pen, id: u16, x: i64, y: i64, size: i64, faded: bool) { p.icon_in(id, x, y, size, if faded { 0xb8b8b8 } else { PLAIN }) }
+pub fn Pen.icon(mut p: Pen, id: u16, x: i64, y: i64, size: i64, faded: bool) { p.icon_in(id, x, y, size, if faded { p.th.dim } else { PLAIN }) }
 
 pub fn Pen.icon_in(mut p: Pen, id: u16, x: i64, y: i64, size: i64, color: u32) {
     let key = id.to_u32() << 16 | size.to_u32()
@@ -108,7 +108,8 @@ pub fn Pen.icon_in(mut p: Pen, id: u16, x: i64, y: i64, size: i64, color: u32) {
     for i in span.0..span.1 {
         let l = p.layers[i]
         let g = l.g
-        p.c.mask(p.fs.ink.view_of()[g.at..g.at + (g.w * g.h).to_u64()], a + g.left, b + g.top, g.w, g.h, if color == PLAIN { l.color } else { color })
+        // The baked default stroke follows the theme; other baked colors stay.
+        p.c.mask(p.fs.ink.view_of()[g.at..g.at + (g.w * g.h).to_u64()], a + g.left, b + g.top, g.w, g.h, if color == PLAIN { if l.color == 0x424242 { p.th.icon_ink } else { l.color } } else { color })
     }
 }
 
@@ -127,13 +128,13 @@ pub fn Hit.has(t: Hit, x: i64, y: i64) -> bool { x >= t.x && y >= t.y && x < t.x
 /// A flat button with an icon; `on` keeps it pressed.
 pub fn Pen.tool(mut p: Pen, id: u16, x: i64, y: i64, w: i64, act: Act, on: bool) {
     let over = p.hit(x, y, w, 22, act)
-    if on { p.round(x, y, w, 22, 4, 0xd5ebdf) } else if over { p.round(x, y, w, 22, 4, HOVER) }
+    if on { p.round(x, y, w, 22, 4, p.th.on) } else if over { p.round(x, y, w, 22, 4, p.th.hover) }
     p.icon(id, x + (w - 14) / 2, y + 4, 14, false)
 }
 
 /// The small arrow beside a button.
 pub fn Pen.arrow(mut p: Pen, x: i64, y: i64, act: Act) {
-    if p.hit(x, y, 11, 22, act) { p.round(x, y, 11, 22, 4, HOVER) }
+    if p.hit(x, y, 11, 22, act) { p.round(x, y, 11, 22, 4, p.th.hover) }
     p.icon(I_CHEVRON, x + 1, y + 7, 9, false)
 }
 
@@ -141,7 +142,7 @@ pub fn Pen.arrow(mut p: Pen, x: i64, y: i64, act: Act) {
 pub fn Pen.field(mut p: Pen, l: Line, x: i64, y: i64, w: i64, h: i64, size: f64, id: u64, focused: bool) {
     let a = p.px(x)
     let b = p.px(y)
-    p.write(l, a, b, p.px(x + w) - a, p.px(y + h) - b, p.style(0, size), id, focused, INK)
+    p.write(l, a, b, p.px(x + w) - a, p.px(y + h) - b, p.style(0, size), id, focused, p.th.ink)
 }
 
 pub fn Pen.line_px(p: Pen, st: font.Style) -> i64 { (st.q.to_f64() * 0.3125).ceil().to_i64() }
@@ -169,10 +170,10 @@ pub fn Pen.write(mut p: Pen, l: Line, x: i64, y: i64, w: i64, h: i64, st: font.S
         if focused && l.at != l.mark && l.lo() <= r.1 && l.hi() >= r.0 {
             let a = p.fs.width(st, l.s[r.0..std.num.max(l.lo(), r.0)])
             let b = p.fs.width(st, l.s[r.0..std.num.min(l.hi(), r.1)])
-            p.c.rect((left + a).to_i64(), ty, (b - a).to_i64() + 1, lh, 0xb4d6c1)
+            p.c.rect((left + a).to_i64(), ty, (b - a).to_i64() + 1, lh, p.th.on)
         }
         let _ = p.fs.draw(mut p.c, st, left, ty + lh * 3 / 4, l.s[r.0..r.1], color)
-        if focused && i == row { p.c.rect((left + caret).to_i64(), ty, p.px(1), lh, INK) }
+        if focused && i == row { p.c.rect((left + caret).to_i64(), ty, p.px(1), lh, p.th.ink) }
     }
     p.c.unclip()
 }

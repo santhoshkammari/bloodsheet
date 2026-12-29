@@ -21,7 +21,7 @@ pub fn App.leave(mut a: App) {
 fn is_menu(c: Cmd) -> bool {
     match c {
         .FileMenu | .PasteMenu | .FontMenu | .SizeMenu | .BorderMenu | .FillMenu | .ColorMenu | .AlignMenu | .FmtMenu | .InsertMenu | .DeleteMenu | .FormatMenu => true
-        .SumMenu | .ClearMenu | .SortMenu | .FindMenu | .FreezeMenu | .FuncMenu | .SheetList | .SheetMenu | .CellMenu | .Rows | .Cols => true
+        .SumMenu | .ClearMenu | .SortMenu | .FindMenu | .FreezeMenu | .FuncMenu | .SheetList | .SheetMenu | .CellMenu | .Rows | .Cols | .ThemeMenu => true
         _ => false
     }
 }
@@ -213,6 +213,7 @@ pub fn App.run(mut a: App, act: Act) needs { os.C, std.sys.Fs } {
             if z.one() || a.sel == z { a.select(0, 0, last, book.MAX_COL) } else { a.select(z.r0, z.c0, z.r1, z.c1); let _ = r + c0 }
         }
         .Gridlines => { a.b.sheets[sh].gridlines = !a.b.sheets[sh].gridlines; a.b.dirty = true }
+        .SetTheme => a.set_theme(act.n)
         .Freeze => a.freeze(a.r, a.c)
         .FreezeRow => a.freeze(1, 0)
         .FreezeCol => a.freeze(0, 1)
@@ -228,6 +229,27 @@ pub fn App.run(mut a: App, act: Act) needs { os.C, std.sys.Fs } {
 }
 
 fn App.zoom_to(mut a: App, n: i64) { a.zoom = std.num.clamp(n, 10, 400); a.layout(); a.reveal(a.r, a.c) }
+
+/// Switches to the theme at `i` (0..4) and remembers it for the next start.
+fn App.set_theme(mut a: App, i: u64) needs { std.sys.Fs } {
+    if i >= 5 { return }
+    a.th = Theme.at(i)
+    a.p.th = a.th
+    let dir = "${a.home}/.config/bloodsheet"
+    let _ = std.sys.Fs.make_dir_all(dir) catch { _ => () }
+    let _ = std.sys.write_text("${dir}/theme", std.text.lower(THEME_NAMES[i])) catch { _ => () }
+}
+
+/// Reads the saved theme name, once, after the first frame is up. True when the theme changed.
+fn App.load_theme(mut a: App) -> bool needs { std.sys.Fs } {
+    let s = std.sys.Fs.read_text("${a.home}/.config/bloodsheet/theme") catch { _ => "" }
+    let i = theme_named(s) ?? { return false }
+    let t = Theme.at(i)
+    if t == a.th { return false }
+    a.th = t
+    a.p.th = t
+    true
+}
 
 /// Copy, cut and paste in a text field.
 fn App.line_clip(mut a: App, c: Cmd) {

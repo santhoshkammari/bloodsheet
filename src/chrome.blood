@@ -6,47 +6,47 @@ const MID: i64 = 68
 /// A letter button such as B, I or U.
 fn Pen.letter(mut p: Pen, s: str, x: i64, act: Act, on: bool, face: u64, size: f64) {
     let over = p.hit(x - 11, MID, 22, 22, act)
-    if on { p.round(x - 11, MID, 22, 22, 4, 0xd5ebdf) } else if over { p.round(x - 11, MID, 22, 22, 4, HOVER) }
-    p.centered(x - 11, MID + 15, 22, s, size, face, INK)
+    if on { p.round(x - 11, MID, 22, 22, 4, p.th.on) } else if over { p.round(x - 11, MID, 22, 22, 4, p.th.hover) }
+    p.centered(x - 11, MID + 15, 22, s, size, face, p.th.ink)
 }
 fn Pen.at(mut p: Pen, id: u16, x: i64, c: Cmd, on: bool) { p.tool(id, x - 11, MID, 22, Act { c }, on) }
-fn Pen.sep(mut p: Pen, x: i64) { p.rect(x, MID + 2, 1, 18, 0xe1e1e1) }
+fn Pen.sep(mut p: Pen, x: i64) { p.rect(x, MID + 2, 1, 18, p.th.sep) }
 
 /// A button with an icon and words; returns where the next one starts.
 fn Pen.wordy(mut p: Pen, id: u16, s: str, x: i64, act: Act, on: bool) -> i64 {
     let w = p.wide(s, 12.0, 0) + (if id == NO_ICON { 16 } else { 32 })
     if x + w > p.w() - 12 { return x }
     let over = p.hit(x, MID, w, 22, act)
-    if on { p.round(x, MID, w, 22, 4, 0xd5ebdf) } else if over { p.round(x, MID, w, 22, 4, HOVER) }
+    if on { p.round(x, MID, w, 22, 4, p.th.on) } else if over { p.round(x, MID, w, 22, 4, p.th.hover) }
     if id != NO_ICON { p.icon(id, x + 6, MID + 4, 14, false) }
-    let _ = p.text(x + (if id == NO_ICON { 8 } else { 25 }), MID + 15, s, 12.0, 0, INK)
+    let _ = p.text(x + (if id == NO_ICON { 8 } else { 25 }), MID + 15, s, 12.0, 0, p.th.ink)
     x + w + 4
 }
 
 /// A box with the current choice and an arrow.
 fn Pen.combo(mut p: Pen, s: str, x: i64, w: i64, c: Cmd) {
     let over = p.hit(x, MID + 1, w, 20, Act { c })
-    p.panel(x, MID + 1, w, 20, 3, 0xffffff, if over { 0x8a8a8a } else { LINE })
-    p.fit(x + 6, MID + 15, w - 20, s, 12.0, 0, INK)
+    p.panel(x, MID + 1, w, 20, 3, p.th.panel, if over { p.th.dim } else { p.th.panel_line })
+    p.fit(x + 6, MID + 15, w - 20, s, 12.0, 0, p.th.ink)
     p.icon(I_CHEVRON, x + w - 13, MID + 7, 9, false)
 }
 
 pub fn App.frame(mut a: App) {
     let w = a.p.w()
-    a.p.rect(0, 0, w, (a.gy.to_f64() / a.p.k).to_i64() - 14, BACK)
+    a.p.rect(0, 0, w, (a.gy.to_f64() / a.p.k).to_i64() - 14, a.th.bg)
     a.p.icon(I_LOGO, 10, 9, 20, false)
     let title = if a.b.dirty { "${a.name} •" } else { a.name.clone() }
     let half = std.num.clamp(w / 4, 110, 169)
-    a.p.fit(38, 23, w / 2 - half - 48, title, 13.0, 1, INK)
-    a.p.panel(w / 2 - half, 6, half * 2, 26, 4, 0xffffff, if a.focus == QUERY { GREEN } else { LINE })
+    a.p.fit(38, 23, w / 2 - half - 48, title, 13.0, 1, a.th.ink)
+    a.p.panel(w / 2 - half, 6, half * 2, 26, 4, a.th.panel, if a.focus == QUERY { a.th.accent } else { a.th.line })
     a.p.icon(I_FIND, w / 2 - half + 8, 12, 13, false)
     let _ = a.p.hit(w / 2 - half, 6, half * 2, 26, Act { c: .Search })
     if a.focus == QUERY || a.lines[QUERY].s.len > 0 { a.p.field(a.lines[QUERY], w / 2 - half + 24, 9, half * 2 - 28, 20, 12.5, QUERY, a.focus == QUERY) }
-    else { a.p.fit(w / 2 - half + 28, 23, half * 2 - 34, "Search for tools, functions and cells (Alt + Q)", 12.5, 0, DIM) }
-    if a.p.hit(w - 32, 7, 24, 24, Act { c: .Help }) { a.p.round(w - 32, 7, 24, 24, 4, HOVER) }
+    else { a.p.fit(w / 2 - half + 28, 23, half * 2 - 34, "Search for tools, functions and cells (Alt + Q)", 12.5, 0, a.th.dim) }
+    if a.p.hit(w - 32, 7, 24, 24, Act { c: .Help }) { a.p.round(w - 32, 7, 24, 24, 4, a.th.hover) }
     a.p.icon(I_HELP, w - 28, 11, 16, false)
     a.tabs(w)
-    a.p.panel(6, 64, w - 13, 29, 5, 0xffffff, 0xdcdcdc)
+    a.p.panel(6, 64, w - 13, 29, 5, a.th.panel, a.th.line)
     match a.tab { .Insert => a.insert_tab(), .Formulas => a.formula_tab(), .Data => a.data_tab(), .View => a.view_tab(), _ => a.home_tab() }
     a.formula_bar(w)
     a.foot(w, a.p.h())
@@ -59,21 +59,21 @@ fn App.tabs(mut a: App, w: i64) {
         let on = t.1 == a.tab
         let n = a.p.wide(t.0, 13.0, if on { 1 } else { 0 })
         let act = if t.1 == .FileMenu || t.1 == .Help { Act { c: t.1 } } else { Act { c: .Ribbon, n: t.1.at() } }
-        if a.p.hit(x - 7, 37, n + 14, 23, act) { a.p.round(x - 7, 38, n + 14, 21, 4, HOVER) }
-        let _ = a.p.text(x, 52, t.0, 13.0, if on { 1 } else { 0 }, INK)
-        if on { a.p.round(x, 57, n, 2, 1, GREEN) }
+        if a.p.hit(x - 7, 37, n + 14, 23, act) { a.p.round(x - 7, 38, n + 14, 21, 4, a.th.hover) }
+        let _ = a.p.text(x, 52, t.0, 13.0, if on { 1 } else { 0 }, a.th.ink)
+        if on { a.p.round(x, 57, n, 2, 1, a.th.accent) }
         x += n + 20
     }
     let b = w - 69
-    if a.p.hit(b, 38, 45, 21, Act { c: .Save }) { a.p.round(b, 38, 62, 21, 4, 0x0e6b38) } else { a.p.round(b, 38, 62, 21, 4, GREEN) }
-    let _ = a.p.text(b + 10, 52, "Save", 12.5, 1, 0xffffff)
-    a.p.rect(b + 44, 42, 1, 13, 0x5fa981)
+    if a.p.hit(b, 38, 45, 21, Act { c: .Save }) { a.p.round(b, 38, 62, 21, 4, a.th.accent_hover) } else { a.p.round(b, 38, 62, 21, 4, a.th.accent) }
+    let _ = a.p.text(b + 10, 52, "Save", 12.5, 1, a.th.accent_ink)
+    a.p.rect(b + 44, 42, 1, 13, a.th.sep)
     let _ = a.p.hit(b + 45, 38, 17, 21, Act { c: .FileMenu })
-    a.p.icon_in(I_CHEVRON, b + 49, 44, 9, 0xffffff)
+    a.p.icon_in(I_CHEVRON, b + 49, 44, 9, a.th.accent_ink)
     let over = a.p.hit(b - 62, 38, 56, 21, Act { c: .Open })
-    a.p.panel(b - 62, 38, 56, 21, 4, if over { HOVER } else { 0xffffff }, LINE)
+    a.p.panel(b - 62, 38, 56, 21, 4, if over { a.th.hover } else { a.th.panel }, a.th.line)
     a.p.icon(I_OPEN, b - 56, 42, 13, false)
-    let _ = a.p.text(b - 38, 52, "Open", 12.5, 0, INK)
+    let _ = a.p.text(b - 38, 52, "Open", 12.5, 0, a.th.ink)
 }
 
 fn App.home_tab(mut a: App) {
@@ -94,9 +94,9 @@ fn App.home_tab(mut a: App) {
     a.p.letter("B", 322, Act { c: .Bold }, l.flags & book.BOLD != 0, 1, 14.0)
     a.p.letter("I", 346, Act { c: .Italic }, l.flags & book.ITALIC != 0, 2, 14.0)
     a.p.letter("U", 370, Act { c: .Under }, l.flags & book.UNDER != 0, 0, 14.0)
-    a.p.rect(366, MID + 17, 8, 1, INK)
+    a.p.rect(366, MID + 17, 8, 1, a.th.ink)
     a.p.letter("ab", 395, Act { c: .Strike }, l.flags & book.STRIKE != 0, 0, 12.5)
-    a.p.rect(388, MID + 11, 14, 1, INK)
+    a.p.rect(388, MID + 11, 14, 1, a.th.ink)
     a.p.tool(I_BORDER, 410, MID, 20, Act { c: .SetBorder, n: a.last_border }, false)
     a.p.arrow(430, MID, Act { c: .BorderMenu })
     a.p.tool(I_FILL, 446, MID, 20, Act { c: .SetFill, n: a.last_fill.to_u64() }, false)
@@ -180,43 +180,66 @@ fn App.view_tab(mut a: App) {
     x = a.p.wordy(I_ZOOMIN, "Zoom in", x, Act { c: .ZoomIn }, false)
     x = a.p.wordy(I_ZOOMOUT, "Zoom out", x, Act { c: .ZoomOut }, false)
     x = a.p.wordy(NO_ICON, "100%", x, Act { c: .ZoomSet, n: 100 }, false)
-    let _ = a.p.wordy(I_SHEET, "Unhide all sheets", x, Act { c: .ShowSheets }, false)
+    x = a.p.wordy(I_SHEET, "Unhide all sheets", x, Act { c: .ShowSheets }, false)
+    let _ = a.p.wordy(NO_ICON, "Theme", x, Act { c: .ThemeMenu }, false)
+}
+
+/// The theme picker under the View tab: the five themes, the current one ticked.
+/// Drawn after App.menu, which leaves ThemeMenu to it (items() knows no lines).
+fn App.theme_pop(mut a: App) {
+    if a.pop.kind != .ThemeMenu { return }
+    let w: i64 = 150
+    let tall: i64 = 5 * 21 + 8
+    let x = std.num.max(std.num.min(a.pop.x, a.p.w() - w - 6), 2)
+    let y = a.pop.y
+    // A picker that does not fit below its button goes up instead.
+    if y + tall > a.p.h() - 4 { y = std.num.max(a.p.h() - tall - 4, 4) }
+    a.p.float(x, y, w, tall)
+    let _ = a.p.hit(x, y, w, tall, Act { c: .Stay })
+    let at = y + 4
+    for i in 0..5u64 {
+        let over = a.p.hit(x + 3, at, w - 6, 21, Act { c: .SetTheme, n: i })
+        if over { a.p.round(x + 3, at, w - 6, 21, 3, a.th.hover) }
+        if Theme.at(i) == a.th { a.p.icon(I_CHECK, x + 10, at + 5, 11, false) }
+        let _ = a.p.text(x + 30, at + 15, THEME_NAMES[i], 12.5, 0, a.th.ink)
+        at += 21
+    }
 }
 
 fn App.formula_bar(mut a: App, w: i64) {
     let y: i64 = 97
     let h: i64 = if a.bar_tall { 59 } else { 19 }
-    a.p.panel(6, y, 92, 19, 3, 0xffffff, if a.focus == NAME { GREEN } else { LINE })
+    a.p.panel(6, y, 92, 19, 3, a.th.panel, if a.focus == NAME { a.th.accent } else { a.th.line })
     a.p.field(a.lines[NAME], 7, y + 1, 90, 17, 12.0, NAME, a.focus == NAME)
-    a.p.panel(106, y, 64, 19, 3, 0xffffff, LINE)
+    a.p.panel(106, y, 64, 19, 3, a.th.panel, a.th.line)
     let live = a.editing
     if live { let _ = a.p.hit(108, y, 19, 19, Act { c: .Cancel }); let _ = a.p.hit(128, y, 19, 19, Act { c: .Commit }) }
     a.p.icon(I_CLOSE, 112, y + 5, 10, !live)
     a.p.icon(I_CHECK, 132, y + 5, 10, !live)
-    if a.p.hit(149, y, 19, 19, Act { c: .FuncMenu }) { a.p.round(149, y + 1, 19, 17, 3, HOVER) }
-    let _ = a.p.text(152, y + 13, "fx", 13.0, 2, INK)
-    a.p.panel(177, y, w - 184, h, 3, 0xffffff, if live && a.in_bar { GREEN } else { LINE })
+    if a.p.hit(149, y, 19, 19, Act { c: .FuncMenu }) { a.p.round(149, y + 1, 19, 17, 3, a.th.hover) }
+    let _ = a.p.text(152, y + 13, "fx", 13.0, 2, a.th.ink)
+    a.p.panel(177, y, w - 184, h, 3, a.th.panel, if live && a.in_bar { a.th.accent } else { a.th.line })
     let on = live && a.in_bar
     a.p.field(a.lines[EDIT], 179, y + 1, w - 206, h - 2, 12.5, EDIT, on)
-    if a.p.hit(w - 24, y, 17, 19, Act { c: .BarTall }) { a.p.round(w - 23, y + 2, 15, 15, 3, HOVER) }
+    if a.p.hit(w - 24, y, 17, 19, Act { c: .BarTall }) { a.p.round(w - 23, y + 2, 15, 15, 3, a.th.hover) }
     a.p.icon(I_CHEVRON, w - 20, y + 5, 9, false)
 }
 
 fn App.foot(mut a: App, w: i64, h: i64) {
     let sh = a.b.active
-    a.p.rect(0, h - 50, w, 50, BACK)
-    a.p.rect(w - 11, (a.gy.to_f64() / a.p.k).to_i64() - 15, 11, h, 0xf7f7f7)
+    a.p.rect(0, h - 50, w, 50, a.th.bg)
+    a.p.rect(w - 11, (a.gy.to_f64() / a.p.k).to_i64() - 15, 11, h, a.th.bar)
     // Scrollbars: how far is measured against the used part of the sheet, not all of it.
     let (vy, vh) = a.vthumb()
-    a.p.c.round(a.p.c.w - a.p.px(8), vy, a.p.px(5), vh, a.p.px(2), if a.drag is .VBar { 0x7a7a7a } else { 0xb4b4b4 })
+    a.p.c.round(a.p.c.w - a.p.px(8), vy, a.p.px(5), vh, a.p.px(2), if a.drag is .VBar { a.th.scrollbar_on } else { a.th.scrollbar })
     let (hx, hw) = a.hthumb()
-    a.p.c.round(hx, a.p.px(h - 47), hw, a.p.px(5), a.p.px(2), if a.drag is .HBar { 0x7a7a7a } else { 0xb4b4b4 })
+    a.p.c.round(hx, a.p.px(h - 47), hw, a.p.px(5), a.p.px(2), if a.drag is .HBar { a.th.scrollbar_on } else { a.th.scrollbar })
     // Sheet tabs.
     let y = h - 40
-    a.p.rect(0, y, w, 22, 0xf7f7f7)
-    a.p.rect(0, y, w, 1, 0xdcdcdc)
+    a.p.rect(0, y, w, 22, a.th.bar)
+    a.p.rect(0, y, w, 1, a.th.line)
     for i in [(I_PREV, 6i64, Act { c: .Prev, n: 1 }), (I_NEXT, 26, Act { c: .Next, n: 1 }), (I_MENU, 46, Act { c: .SheetList })] {
-        if a.p.hit(i.1, y + 2, 18, 18, i.2) { a.p.round(i.1, y + 2, 18, 18, 3, HOVER) }
+        if a.p.hit(i.1, y + 2, 18, 18, i.2) { a.p.round(i.1, y + 2, 18, 18, 3, a.th.hover) }
         a.p.icon(i.0, i.1 + 3, y + 5, 12, false)
     }
     let x: i64 = 72
@@ -228,13 +251,13 @@ fn App.foot(mut a: App, w: i64, h: i64) {
         let n = a.p.wide(name, 13.0, if on { 1 } else { 0 }) + 22
         if x + n > w - 40 { break }
         let over = a.p.hit(x, y + 1, n, 21, Act { c: .ToSheet, n: i })
-        if on { a.p.rect(x, y + 1, n, 20, 0xffffff); a.p.rect(x + 8, y + 18, n - 16, 2, GREEN) } else if over { a.p.rect(x, y + 1, n, 20, HOVER) }
+        if on { a.p.rect(x, y + 1, n, 20, a.th.sheet); a.p.rect(x + 8, y + 18, n - 16, 2, a.th.accent) } else if over { a.p.rect(x, y + 1, n, 20, a.th.hover) }
         if naming { a.p.field(a.lines[TAB], x + 5, y + 3, n - 6, 15, 13.0, TAB, true) }
-        else { let _ = a.p.text(x + 11, y + 14, name, 13.0, if on { 1 } else { 0 }, if on { 0x0b5a2f } else { INK }) }
-        a.p.rect(x + n, y + 5, 1, 12, 0xd5d5d5)
+        else { let _ = a.p.text(x + 11, y + 14, name, 13.0, if on { 1 } else { 0 }, if on { a.th.on_ink } else { a.th.ink }) }
+        a.p.rect(x + n, y + 5, 1, 12, a.th.line)
         x += n + 1
     }
-    if a.p.hit(x + 6, y + 2, 18, 18, Act { c: .InsertSheet }) { a.p.round(x + 6, y + 2, 18, 18, 3, HOVER) }
+    if a.p.hit(x + 6, y + 2, 18, 18, Act { c: .InsertSheet }) { a.p.round(x + 6, y + 2, 18, 18, 3, a.th.hover) }
     a.p.icon(I_PLUS, x + 9, y + 5, 12, false)
     a.status(w, h)
 }
@@ -261,7 +284,7 @@ fn commas(n: u64) -> str { numfmt.format(n.to_f64(), "#,##0").text }
 fn App.status(mut a: App, w: i64, h: i64) {
     let sh = a.b.active
     let y = h - 5
-    a.p.rect(0, h - 18, w, 18, BACK)
+    a.p.rect(0, h - 18, w, 18, a.th.bg)
     let left = if a.editing { "Edit" } else { "Ready" }
     if a.b.sheets[sh].file.len() > 0 && !a.b.sheets[sh].file[0].done() {
         let f: view csv.File = a.b.sheets[sh].file[0]
@@ -274,14 +297,14 @@ fn App.status(mut a: App, w: i64, h: i64) {
             left = "${commas(v.len().saturating_sub(f.r0 + 1))} of ${commas(a.b.sheets[sh].rows().saturating_sub(f.r0 + 1))} records found"
         }
     }
-    let _ = a.p.text(10, y, left, 12.0, 0, 0x505050)
+    let _ = a.p.text(10, y, left, 12.0, 0, a.th.dim)
     let x = w - 116
-    if a.p.hit(x, h - 17, 18, 16, Act { c: .ZoomOut }) { a.p.round(x, h - 17, 18, 16, 3, HOVER) }
-    a.p.centered(x, y, 18, "−", 13.0, 0, INK)
-    if a.p.hit(x + 20, h - 17, 44, 16, Act { c: .ZoomSet, n: 100 }) { a.p.round(x + 20, h - 17, 44, 16, 3, HOVER) }
-    a.p.centered(x + 20, y, 44, "${a.zoom}%", 12.0, 0, INK)
-    if a.p.hit(x + 66, h - 17, 18, 16, Act { c: .ZoomIn }) { a.p.round(x + 66, h - 17, 18, 16, 3, HOVER) }
-    a.p.centered(x + 66, y, 18, "+", 13.0, 0, INK)
+    if a.p.hit(x, h - 17, 18, 16, Act { c: .ZoomOut }) { a.p.round(x, h - 17, 18, 16, 3, a.th.hover) }
+    a.p.centered(x, y, 18, "−", 13.0, 0, a.th.ink)
+    if a.p.hit(x + 20, h - 17, 44, 16, Act { c: .ZoomSet, n: 100 }) { a.p.round(x + 20, h - 17, 44, 16, 3, a.th.hover) }
+    a.p.centered(x + 20, y, 44, "${a.zoom}%", 12.0, 0, a.th.ink)
+    if a.p.hit(x + 66, h - 17, 18, 16, Act { c: .ZoomIn }) { a.p.round(x + 66, h - 17, 18, 16, 3, a.th.hover) }
+    a.p.centered(x + 66, y, 18, "+", 13.0, 0, a.th.ink)
     if a.totals is .Some(t) {
         if t.count < 2 { return }
         let s = "Count: ${commas(t.count)}"
@@ -295,6 +318,6 @@ fn App.status(mut a: App, w: i64, h: i64) {
         }
         if !t.done { s = "$s …" }
         let n = a.p.wide(s, 12.0, 0)
-        let _ = a.p.text(x - n - 24, y, s, 12.0, 0, 0x303030)
+        let _ = a.p.text(x - n - 24, y, s, 12.0, 0, a.th.ink)
     }
 }
