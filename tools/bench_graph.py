@@ -31,8 +31,8 @@ MD = os.path.join(ROOT, "docs", "bench.md")
 
 APPS = ["bloodsheet", "gnumeric", "libreoffice"]
 NAMES = {"bloodsheet": "Bloodsheet", "gnumeric": "Gnumeric", "libreoffice": "LibreOffice Calc"}
-COLORS = {"bloodsheet": "#107c41", "gnumeric": "#8f9aa5", "libreoffice": "#c3ccd4"}
-GREEN = "#107c41"
+COLORS = {"bloodsheet": "#1a7f37", "gnumeric": "#0969da", "libreoffice": "#8250df"}
+GREEN = "#1a7f37"
 
 
 def fmt_time(v):
