@@ -112,7 +112,7 @@ fn read_full(fd: i32, mut b: Vec<u8>, n: u64) -> bool needs { os.C } {
     true
 }
 
-pub fn Window.open(display: str, auth: [u8], title: str, w: i64, h: i64) -> Window needs { os.C } fails { NoDisplay } {
+pub fn Window.open(display: str, auth: [u8], title: str, w: i64, h: i64, maximize: bool) -> Window needs { os.C } fails { NoDisplay } {
     let colon = display.rfind(":") catch { _ => fail NoDisplay { why: "DISPLAY is not set" } }
     let tail: view str = display[colon + 1..display.len]
     let dot = tail.find(".") ?? tail.len
@@ -150,7 +150,7 @@ pub fn Window.open(display: str, auth: [u8], title: str, w: i64, h: i64) -> Wind
     let k = win.scale()
     win.w = std.num.min((w.to_f64() * k).to_i64(), win.screen_w)
     win.h = std.num.min((h.to_f64() * k).to_i64(), win.screen_h)
-    win.start(title)?
+    win.start(title, maximize)?
     win
 }
 
@@ -231,7 +231,7 @@ const WIN: u32 = 1
 const GC: u32 = 2
 
 /// Sets up and asks for the window; the framebuffer is attached while the first frame is drawn.
-fn Window.start(mut x: Window, title: str) needs { os.C } fails { NoDisplay } {
+fn Window.start(mut x: Window, title: str, maximize: bool) needs { os.C } fails { NoDisplay } {
     x.ask_ext("MIT-SHM")
     x.ask_ext("BIG-REQUESTS")
     for name in NAMES {
@@ -281,6 +281,12 @@ fn Window.start(mut x: Window, title: str) needs { os.C } fails { NoDisplay } {
     x.req(101, 0, 8)
     x.keys_seq = x.seq
     x.out.push_bytes([x.min_code, x.max_code - x.min_code + 1, 0, 0])
+    // Ask the window manager to start the window maximized.
+    if maximize {
+        let win = x.base + WIN
+        x.req(25, 0, 20)
+        x.words([win, x.atoms[12], x.atoms[12], 1, 2])
+    }
     // The server makes the window while the memory is mapped here.
     x.flush()
     if x.shm_op != 0 { x.attach((x.w * x.h).to_u64()); x.flush() }
