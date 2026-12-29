@@ -47,7 +47,7 @@ pub fn run(args: Vec<str>) -> Option<u8> needs { os.C, std.sys.Fs, std.sys.Stdio
             return .Some(2)
         }
         if a == "--cells" && args.len() == 2 { let b = files.open(args[1])?; cells(mut b); return .Some(0) }
-        if a == "--version" { say("bloodsheet 0.5.0"); return .Some(0) }
+        if a == "--version" { say("bloodsheet 0.5.1"); return .Some(0) }
         if a == "--help" || a.starts_with("--") {
             say("bloodsheet [FILE]              open the window\nbloodsheet --convert IN OUT    convert to .xlsx, .csv or .tsv\nbloodsheet --cells FILE        list the filled cells")
             return .Some(if a == "--help" { 0 } else { 2 })
