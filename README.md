@@ -1,3 +1,5 @@
+[![BloodPkg](https://bloodpkg.org/badge/santhoshkammari/bloodsheet.svg)](https://bloodpkg.org/pkg/santhoshkammari/bloodsheet/)
+
 <p align="center">
   <img src="linux/bloodsheet.svg" width="96" alt="Bloodsheet">
 </p>
