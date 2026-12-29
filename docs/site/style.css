@@ -1,0 +1,94 @@
+@font-face { font-family: "Big Shoulders"; src: url(big-shoulders.woff2) format("woff2"); font-weight: 500 900; font-display: swap }
+@font-face { font-family: "Instrument Sans"; src: url(instrument-sans.woff2) format("woff2"); font-weight: 400 700; font-display: swap }
+:root { --ink: #0a0a0a; --bone: #edece7; --ash: #a39b93; --blood: #c4142f; --dark: #6f0c1c; --fresh: #ff4057; --edge: clamp(18px, 2.6vw, 56px) }
+* { box-sizing: border-box; margin: 0 }
+html { scroll-behavior: smooth; background: var(--ink) }
+body { color: var(--bone); font: 400 clamp(17px, 1.2vw, 21px)/1.5 "Instrument Sans", system-ui, sans-serif; overflow-x: hidden }
+a { color: inherit; text-decoration-color: var(--fresh); text-underline-offset: .2em }
+a:hover { color: var(--fresh) }
+:focus-visible { outline: 3px solid var(--fresh); outline-offset: 3px }
+h1, h2 { font-family: "Big Shoulders", Impact, sans-serif; font-weight: 900; line-height: .92; letter-spacing: -.01em; text-wrap: balance }
+h2 { font-size: clamp(44px, 5.4vw, 108px) }
+section { padding: clamp(56px, 7vw, 130px) var(--edge) }
+header, footer { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 16px var(--edge) }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; text-decoration: none }
+nav { display: flex; gap: clamp(16px, 2vw, 36px) }
+nav a { text-decoration: none }
+
+.hero { padding: clamp(8px, 1vw, 20px) 0 0 }
+h1 { font-size: 9.35vw; white-space: nowrap; padding: 0 var(--edge); line-height: .95 }
+.intro { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.9fr); gap: 20px 4vw; align-items: center; padding: clamp(20px, 1.8vw, 40px) var(--edge) clamp(24px, 2.2vw, 44px) }
+.command { display: flex; align-items: center; min-width: 0; border: 1px solid #4a3034; background: #160c0e; border-radius: 6px }
+.command code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; padding: 14px 16px; font: 500 clamp(12.5px, .9vw, 17px)/1.4 ui-monospace, "DejaVu Sans Mono", monospace; scrollbar-width: none }
+button { font: 600 1em/1 "Instrument Sans", system-ui, sans-serif; color: var(--bone); background: none; border: 1px solid #6a4a4e; border-radius: 6px; padding: 14px 20px; cursor: pointer; white-space: nowrap }
+button:hover { border-color: var(--fresh) }
+.command button { align-self: stretch; background: var(--blood); border-color: var(--blood); border-radius: 0 5px 5px 0 }
+.command button:hover { background: #dc1f3a }
+#sheet { display: block; width: 100%; height: clamp(380px, 62vh, 760px) }
+
+.top { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 24px 4vw; align-items: end; margin-bottom: clamp(36px, 4.4vw, 80px) }
+.top h2 { font-size: clamp(48px, 7.6vw, 160px) }
+.lead { max-width: 48ch; font-size: 1.1em }
+
+.speed { background: var(--blood) }
+.lane { display: grid; grid-template-columns: clamp(140px, 13vw, 250px) minmax(0, 1fr); align-items: center; margin-top: 12px; font-weight: 600; font-size: 1.15em }
+.lane div { display: flex; align-items: center; gap: 14px; height: clamp(54px, 6.4vw, 120px) }
+.lane i { flex: none; width: calc((100% - 8em) * var(--w, 1)); min-width: 5px; height: 100%; background: var(--dark) }
+.lane.us i { background: var(--bone) }
+.lane b { font: 900 clamp(30px, 3.4vw, 66px)/1 "Big Shoulders", Impact, sans-serif; white-space: nowrap; font-variant-numeric: tabular-nums }
+.lane.us b { font-size: clamp(48px, 6.4vw, 124px) }
+#go { margin: 28px 0 0; background: var(--ink); border-color: var(--ink); padding: 18px 26px }
+#go:hover { background: #2a0a10 }
+.facts { margin-top: clamp(48px, 5vw, 90px) }
+.speed .facts dt { font: 900 clamp(56px, 6vw, 116px)/1 "Big Shoulders", Impact, sans-serif; color: var(--bone) }
+.fine { margin-top: 40px; font-size: .9em }
+.speed a { text-decoration-color: currentColor }
+.speed a:hover { color: var(--ink) }
+
+.themes { padding-bottom: clamp(40px, 4vw, 70px) }
+.slices { position: relative; aspect-ratio: 2120 / 1400; margin: 0 calc(-1 * var(--edge)); overflow: hidden }
+.slices img { position: absolute; inset: 0; width: 100%; height: 100%; clip-path: inset(0 var(--r) 0 var(--l)); transition: clip-path .45s cubic-bezier(.2, .8, .2, 1) }
+.picks { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 0 calc(-1 * var(--edge)) }
+.picks button { border: 0; border-radius: 0; padding: 22px 8px; font: 900 clamp(20px, 2.6vw, 52px)/1 "Big Shoulders", Impact, sans-serif; color: var(--ash) }
+.picks button:hover { color: var(--bone) }
+.picks button[aria-pressed=true] { color: var(--bone); background: var(--blood) }
+.picks :focus-visible { outline-offset: -3px }
+
+.window { display: grid; grid-template-columns: 1fr 1fr; gap: 56px clamp(28px, 4vw, 80px) }
+.window > div { display: grid; grid-template-rows: subgrid; grid-row: span 3; gap: 18px }
+.window p { max-width: 52ch; color: #cbc5bd }
+.window img { width: 100%; height: auto; border-radius: 8px }
+
+.files { background: var(--bone); color: var(--ink) }
+.files h2 { font-size: clamp(48px, 7.6vw, 160px) }
+.kinds { display: flex; flex-wrap: wrap; gap: 0 .32em; margin-top: 24px; font: 900 clamp(56px, 9.7vw, 230px)/.94 "Big Shoulders", Impact, sans-serif; letter-spacing: -.01em }
+.kinds span { color: #b9b3aa }
+.kinds b { font-weight: 900; color: var(--blood) }
+.key { display: flex; gap: 28px; margin-top: 34px; font-weight: 600 }
+.key span::before { content: ""; display: inline-block; width: .8em; height: .8em; margin-right: .5em; background: #b9b3aa }
+.key .us::before { background: var(--blood) }
+
+.blood { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 40px 4vw; align-items: center; background: #160709 }
+.blood p { max-width: 52ch; margin-top: 20px }
+pre { overflow-x: auto; font: 500 clamp(13px, 1.05vw, 20px)/1.65 ui-monospace, "DejaVu Sans Mono", monospace; border-left: 6px solid var(--blood); padding-left: clamp(16px, 2vw, 36px) }
+pre u { color: var(--fresh); text-decoration: none }
+
+.install h2 { font-size: clamp(56px, 11vw, 220px) }
+.command.big { margin: 34px 0 48px }
+.command.big code { font-size: clamp(13px, 1.45vw, 27px); padding: 22px 24px }
+dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 32px clamp(24px, 3vw, 60px) }
+dt { font-weight: 700; color: var(--fresh) }
+dd { margin-top: 6px }
+footer { border-top: 1px solid #2f2727; color: var(--ash); flex-wrap: wrap }
+
+@media (max-width: 900px) {
+  nav a:not(:last-child) { display: none }
+  h1 { white-space: normal; font-size: 25vw; line-height: .86 }
+  h1 span { display: block }
+  .intro, .top, .window, .blood, dl { grid-template-columns: minmax(0, 1fr) }
+  .lane { grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 20px }
+  .slices { aspect-ratio: 4 / 5 }
+  .slices img { object-fit: cover; object-position: 0 0 }
+  .picks button { padding: 18px 2px }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto } .slices img { transition: none } }
