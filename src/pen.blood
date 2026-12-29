@@ -29,6 +29,8 @@ pub struct Pen {
     layers: Vec<Layer> = []
     /// Families loaded so far: folded name and first of four faces.
     family: Vec<(str, u64)> = []
+    /// The UI palette, kept with the pen so drawing fns can reach it.
+    th: Theme = Theme.white()
 }
 
 @inline pub fn Pen.px(p: Pen, v: i64) -> i64 { (v.to_f64() * p.k).round().to_i64() }

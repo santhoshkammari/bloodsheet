@@ -148,6 +148,8 @@ pub struct App {
     fonts: Vec<u64> = []
     files: Vec<(str, str)> = []
     spares: bool = false
+    /// The UI palette, set from the View tab or the saved theme file.
+    th: Theme = Theme.white()
 }
 
 pub fn App.new(move p: Pen, move b: book.Book) -> App {
