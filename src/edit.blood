@@ -253,7 +253,7 @@ pub fn App.editor(mut a: App) needs { std.sys.Fs } {
     a.p.c.rect(x - 2, y - 2, w + 3, h + 3, GREEN)
     a.p.c.rect(x, y, w - 1, h - 1, if l.fill == book.NONE { a.th.sheet } else { l.fill })
     let on = !a.in_bar && a.focus == EDIT
-    let color = if l.color == book.NONE { 0 } else { l.color }
+    let color = if l.color == book.NONE { a.th.text } else { l.color }
     // The text keeps the place it has in the cell.
     a.p.write(a.lines[EDIT], x - a.p.px(1), y, w, h - 1, st, EDIT, on, color)
 }

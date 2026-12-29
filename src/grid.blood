@@ -55,7 +55,7 @@ fn App.cell(mut a: App, r: u64, c: u64, x: i64, y: i64, w: i64, h: i64, k: u64, 
     let px = l.size.to_f64() / 3.0 * z
     let pad = 3.0 * z + l.indent.to_f64() * 9.0 * z
     let room = w.to_f64() - pad - 3.0 * z
-    let color = if l.color == book.NONE { 0 } else { l.color }
+    let color = if l.color == book.NONE { a.th.text } else { l.color }
     let text = ""
     let number = false
     let align = l.halign
