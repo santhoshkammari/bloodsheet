@@ -60,6 +60,17 @@ Also: 6 ms to an empty window · 8 ms to a 1,000,000-row CSV · a 10,000,000-row
   <img src="docs/look-suggest.png" width="31%" alt="Function suggestions while typing">
 </p>
 
+### Themes
+
+Five built-in themes — pick from the **View** ribbon tab or use `SetTheme`. Your choice persists across restarts.
+
+| White | Dark | Midnight | AMOLED | Grey |
+|-------|------|----------|--------|------|
+| ![White](docs/white.png) | ![Dark](docs/dark.png) | ![Midnight](docs/midnight.png) | ![AMOLED](docs/amoled.png) | ![Grey](docs/grey.png) |
+| Today's colours, pixel-identical | Charcoal with green accent | Deep navy with blue accent | Pure black for OLED screens | Mid-grey, low-light friendly |
+
+Switch via CLI: `echo dark > ~/.config/bloodsheet/theme` · or **View → Theme** in the ribbon.
+
 ---
 
 <p align="center">If Bloodsheet saved you time, give it a <b>star</b> ⭐ — it helps others find it.</p>
