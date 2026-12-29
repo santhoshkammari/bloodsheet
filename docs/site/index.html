@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloodsheet — a native Linux spreadsheet in one small binary</title>
+<meta name="description" content="Bloodsheet: a native Linux spreadsheet in a ~2.4 MB binary. No Electron, no toolkit, no GPU. 6 ms to an empty window, 8 ms to a 1,000,000-row CSV.">
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --line:#21262d; --text:#e6edf3; --dim:#8b949e;
+    --green:#1a7f37; --blue:#0969da; --purple:#8250df; --accent:#2ea043;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--text);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+  a{color:var(--blue);text-decoration:none} a:hover{text-decoration:underline}
+  .wrap{max-width:960px;margin:0 auto;padding:0 20px}
+  code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  pre{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px;overflow-x:auto;font-size:14px}
+  .hero{text-align:center;padding:64px 0 40px}
+  .hero img{width:96px}
+  h1{font-size:44px;margin:14px 0 6px;letter-spacing:-.5px}
+  .tag{color:var(--dim);font-size:19px;max-width:560px;margin:0 auto}
+  .pills{margin:22px 0 0;display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+  .pills img{height:20px}
+  .cta{margin-top:26px;display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+  .btn{display:inline-block;padding:10px 22px;border-radius:8px;font-weight:600;font-size:15px}
+  .btn-main{background:var(--green);color:#fff}
+  .btn-main:hover{background:#1f8a3d;text-decoration:none}
+  .btn-ghost{border:1px solid var(--line);color:var(--text);background:var(--panel)}
+  .btn-ghost:hover{border-color:var(--dim);text-decoration:none}
+  .install{max-width:640px;margin:34px auto 0}
+  .install p{color:var(--dim);font-size:14px;margin-bottom:8px}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:48px 0}
+  .stat{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;text-align:center}
+  .stat b{display:block;font-size:24px;color:var(--accent)}
+  .stat span{color:var(--dim);font-size:13px}
+  h2{font-size:24px;margin:56px 0 6px}
+  .sub{color:var(--dim);margin-bottom:18px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px}
+  .shot{width:100%;border-radius:8px;border:1px solid var(--line);margin-bottom:12px}
+  .shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+  .shots figure{text-align:center}
+  .shots figcaption{color:var(--dim);font-size:13px;margin-top:6px}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right}
+  th:first-child,td:first-child{text-align:left}
+  th{color:var(--dim);font-weight:600}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:7px}
+  footer{margin:64px 0 32px;text-align:center;color:var(--dim);font-size:14px;border-top:1px solid var(--line);padding-top:24px}
+  @media(max-width:560px){h1{font-size:32px}}
+</style>
+</head>
+<body>
+
+<header class="hero wrap">
+  <img src="https://raw.githubusercontent.com/santhoshkammari/bloodsheet/main/linux/bloodsheet.svg" alt="Bloodsheet logo">
+  <h1>Bloodsheet</h1>
+  <p class="tag">A native Linux spreadsheet in one small binary — no Electron, no toolkit, no GPU.</p>
+  <div class="pills">
+    <img src="https://img.shields.io/github/stars/santhoshkammari/bloodsheet?style=flat" alt="Stars">
+    <img src="https://img.shields.io/github/forks/santhoshkammari/bloodsheet?style=flat" alt="Forks">
+    <img src="https://img.shields.io/github/watchers/santhoshkammari/bloodsheet?style=flat" alt="Watchers">
+    <img src="https://img.shields.io/github/actions/workflow/status/santhoshkammari/bloodsheet/ci.yml?label=CI" alt="CI">
+    <img src="https://img.shields.io/badge/license-MIT-blue?style=flat" alt="License: MIT">
+  </div>
+  <div class="cta">
+    <a class="btn btn-main" href="https://github.com/santhoshkammari/bloodsheet/releases">Download</a>
+    <a class="btn btn-ghost" href="https://github.com/santhoshkammari/bloodsheet">GitHub</a>
+  </div>
+  <div class="install">
+    <p>Latest release, one line (checksum-verified):</p>
+    <pre>curl -fsSL https://raw.githubusercontent.com/santhoshkammari/bloodsheet/main/curl-install.sh | sh</pre>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section class="stats">
+    <div class="stat"><b>6 ms</b><span>to an empty window</span></div>
+    <div class="stat"><b>8 ms</b><span>to a 1M-row CSV</span></div>
+    <div class="stat"><b>0.7 s</b><span>to read 10M rows</span></div>
+    <div class="stat"><b>2.4 MB</b><span>installed size</span></div>
+  </section>
+
+  <section>
+    <h2>Why Bloodsheet</h2>
+    <p class="sub">Spreadsheets are everywhere, yet on Linux the fast options are gone or bloated — Excel is closed and cloud-tied, Calc drags hundreds of megabytes. Bloodsheet exists to be the one spreadsheet that opens on the scale of a text editor: a single ~2.4 MB binary drawing straight into X11 shared memory.</p>
+  </section>
+
+  <section>
+    <h2>Speed and memory</h2>
+    <p class="sub">Measured on the same 8-core laptop against Gnumeric and LibreOffice Calc. Full numbers and method: <a href="https://github.com/santhoshkammari/bloodsheet/blob/main/docs/bench.md">docs/bench.md</a>.</p>
+    <img class="shot" src="https://raw.githubusercontent.com/santhoshkammari/bloodsheet/main/docs/bench.png" alt="Benchmark graph: Bloodsheet vs Gnumeric and LibreOffice Calc on time, memory, conversion and installed size">
+  </section>
+
+  <section>
+    <h2>Screens</h2>
+    <div class="shots">
+      <figure>
+        <img class="shot" src="https://raw.githubusercontent.com/santhoshkammari/bloodsheet/main/docs/look-sheet.png" alt="The sheet: ribbon, formula bar, live formulas">
+        <figcaption>The sheet: ribbon, formula bar, live formulas</figcaption>
+      </figure>
+      <figure>
+        <img class="shot" src="https://raw.githubusercontent.com/santhoshkammari/bloodsheet/main/docs/look-formula.png" alt="Editing a formula, referenced cells colour-coded">
+        <figcaption>Editing a formula, referenced cells colour-coded</figcaption>
+      </figure>
+      <figure>
+        <img class="shot" src="https://raw.githubusercontent.com/santhoshkammari/bloodsheet/main/docs/look-suggest.png" alt="Function suggestions while typing">
+        <figcaption>Function suggestions while typing</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>Files</h2>
+    <p class="sub">Opens <b>xlsx, xlsb, xls, ods, csv, tsv, json, jsonl, parquet</b> · saves <b>xlsx, csv, tsv</b>.</p>
+    <div class="card">
+      <table>
+        <tr><th></th><th>Bloodsheet</th><th>Gnumeric</th><th>LibreOffice Calc</th></tr>
+        <tr><td><span class="dot" style="background:var(--accent)"></span>Empty window</td><td>6 ms</td><td>250 ms</td><td>2.0 s</td></tr>
+        <tr><td><span class="dot" style="background:var(--accent)"></span>1,000-row xlsx</td><td>8 ms</td><td>250 ms</td><td>2.0 s</td></tr>
+        <tr><td><span class="dot" style="background:var(--accent)"></span>1M-row CSV, ready</td><td>8 ms</td><td>87 s</td><td>13.4 s</td></tr>
+        <tr><td><span class="dot" style="background:var(--accent)"></span>1M-row CSV, memory</td><td>10 MB</td><td>787 MB</td><td>303 MB</td></tr>
+        <tr><td><span class="dot" style="background:var(--accent)"></span>Convert 1,000-row xlsx</td><td>5 ms</td><td>96 ms</td><td>850 ms</td></tr>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<footer class="wrap">
+  <p>If Bloodsheet saved you time, give it a <b>star</b> ⭐ — it helps others find it.</p>
+  <p style="margin-top:8px">MIT license · <a href="https://github.com/santhoshkammari/bloodsheet">github.com/santhoshkammari/bloodsheet</a></p>
+</footer>
+
+</body>
+</html>
