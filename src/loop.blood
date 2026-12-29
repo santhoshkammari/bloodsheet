@@ -12,6 +12,7 @@ pub fn App.draw(mut a: App) needs { os.C, std.sys.Fs } {
         a.grid()
         a.editor()
         a.menu()
+        a.theme_pop()
         a.dialog()
         a.tooltip()
         if a.toast.len > 0 {
@@ -19,8 +20,8 @@ pub fn App.draw(mut a: App) needs { os.C, std.sys.Fs } {
             let w = a.p.wide(s, 12.5, 0) + 28
             let x = (a.p.w() - w) / 2
             let y = a.p.h() - 86
-            a.p.round(x, y, w, 26, 5, 0x333333)
-            let _ = a.p.text(x + 14, y + 17, s, 12.5, 0, 0xffffff)
+            a.p.round(x, y, w, 26, 5, a.th.ink)
+            let _ = a.p.text(x + 14, y + 17, s, 12.5, 0, a.th.bg)
         }
         // A script the built-in font lacks: load more fonts and draw again.
         if !a.spare_fonts() { return }
@@ -78,6 +79,7 @@ pub fn App.live(mut a: App, mut w: x11.Window) needs { os.C, std.sys.Fs, std.sys
     let drawn_at: i64 = 0
     let clock: i64 = -1000000
     let shape: u8 = 0
+    let themed = false
     loop {
         a.ms = ((std.perf.now_ns() - t0) / 1000000).to_i64()
         if a.ms - clock > 1000 {
@@ -94,6 +96,9 @@ pub fn App.live(mut a: App, mut w: x11.Window) needs { os.C, std.sys.Fs, std.sys
             w.present(a.p.c.px, a.p.c.w, a.p.c.h)
             stale = false
             drawn_at = a.ms
+            // The saved theme is read once, after the first frame is up; reading it
+            // earlier would put a file read on the start-up path.
+            if !themed { themed = true; if a.load_theme() { stale = true } }
         }
         let now = "${if a.b.dirty { "• " } else { "" }}${a.name} - Bloodsheet"
         if now != title { w.title(now); title = now }

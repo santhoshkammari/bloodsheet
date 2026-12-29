@@ -1,0 +1,92 @@
+/// The UI palette: one per theme. Every drawing colour of the chrome comes from
+/// here; workbook content (cell fills, fonts, formula REFS, PALETTE) never
+/// changes with the theme. The saved theme lives in ~/.config/bloodsheet/theme.
+namespace ui
+
+@derive(Copy, Eq)
+pub struct Theme {
+    bg: u32          // frame / ribbon / status bar background   (BACK)
+    sheet: u32       // grid paper background                    (white in white theme)
+    ink: u32         // main text
+    text: u32        // cell text with no colour set (black in white theme)
+    dim: u32         // secondary text
+    line: u32        // hairlines and box borders
+    head: u32        // column/row header background
+    head_on: u32     // selected header background
+    head_ink: u32    // header text
+    panel: u32       // combo/field/button fill (white in white theme)
+    panel_line: u32
+    hover: u32       // hover background
+    on: u32          // selected ribbon item background
+    on_ink: u32      // selected ribbon item text
+    accent: u32      // GREEN: save button, active tab underline, selection border
+    accent_hover: u32
+    accent_ink: u32  // text on accent
+    scrollbar: u32
+    scrollbar_on: u32
+    float: u32       // popup/dialog fill
+    float_line: u32
+    sep: u32         // separators inside the ribbon
+    bar: u32         // status bar + scrollbar track
+    /// The stroke icons are baked with; dark themes remap it at draw time.
+    icon_ink: u32
+    gridline: u32
+}
+
+/// The five themes, in the order the picker lists them. The saved file holds
+/// the lower-cased name.
+pub const THEME_NAMES: [str; 5] = ["White", "Dark", "Midnight", "AMOLED", "Grey"]
+
+/// Today's colours, exactly.
+pub fn Theme.white() -> Theme {
+    Theme { bg: 0xf3f2f1, sheet: 0xffffff, ink: 0x242424, text: 0x000000, dim: 0x707070, line: 0xd1d1d1,
+        head: 0xf0f0f0, head_on: 0xcaead8, head_ink: 0x242424, panel: 0xffffff, panel_line: 0xd1d1d1,
+        hover: 0xe8e8e8, on: 0xd5ebdf, on_ink: 0x0b5a2f, accent: 0x107c41, accent_hover: 0x0e6b38,
+        accent_ink: 0xffffff, scrollbar: 0xb4b4b4, scrollbar_on: 0x7a7a7a, float: 0xffffff,
+        float_line: 0xc8c8c8, sep: 0xe1e1e1, bar: 0xf7f7f7, icon_ink: 0x424242, gridline: 0xe1e1e1 }
+}
+
+pub fn Theme.dark() -> Theme {
+    Theme { bg: 0x1e1f22, sheet: 0x26272b, ink: 0xe8e8e8, text: 0xe8e8e8, dim: 0x9a9aa0, line: 0x3a3b40,
+        head: 0x2b2c31, head_on: 0x1d4a33, head_ink: 0xe8e8e8, panel: 0x2b2c31, panel_line: 0x4a4b52,
+        hover: 0x33343a, on: 0x1d4a33, on_ink: 0x7fd6a4, accent: 0x2ea043, accent_hover: 0x3fb454,
+        accent_ink: 0xffffff, scrollbar: 0x4a4b52, scrollbar_on: 0x6a6b72, float: 0x2b2c31,
+        float_line: 0x4a4b52, sep: 0x3a3b40, bar: 0x232427, icon_ink: 0xd0d0d0, gridline: 0x33343a }
+}
+
+pub fn Theme.midnight() -> Theme {
+    Theme { bg: 0x141821, sheet: 0x1a1f2b, ink: 0xdde3ee, text: 0xdde3ee, dim: 0x8b93a5, line: 0x2b3242,
+        head: 0x202634, head_on: 0x1d3a5c, head_ink: 0xdde3ee, panel: 0x202634, panel_line: 0x39415a,
+        hover: 0x252c3d, on: 0x1d3a5c, on_ink: 0x9ec7ff, accent: 0x3d8bfd, accent_hover: 0x5b9dfc,
+        accent_ink: 0x0b1220, scrollbar: 0x39415a, scrollbar_on: 0x556080, float: 0x202634,
+        float_line: 0x39415a, sep: 0x2b3242, bar: 0x171c26, icon_ink: 0xd0d0d0, gridline: 0x273041 }
+}
+
+pub fn Theme.amoled() -> Theme {
+    Theme { bg: 0x000000, sheet: 0x000000, ink: 0xe6e6e6, text: 0xe6e6e6, dim: 0x8a8a8a, line: 0x2a2a2a,
+        head: 0x111111, head_on: 0x0e3d24, head_ink: 0xe6e6e6, panel: 0x111111, panel_line: 0x333333,
+        hover: 0x1a1a1a, on: 0x0e3d24, on_ink: 0x57d18a, accent: 0x2ea043, accent_hover: 0x3fb454,
+        accent_ink: 0xffffff, scrollbar: 0x2a2a2a, scrollbar_on: 0x4a4a4a, float: 0x111111,
+        float_line: 0x333333, sep: 0x222222, bar: 0x050505, icon_ink: 0xe6e6e6, gridline: 0x1e1e1e }
+}
+
+pub fn Theme.grey() -> Theme {
+    Theme { bg: 0x3c3f44, sheet: 0x4a4d52, ink: 0xf0f0f0, text: 0xf0f0f0, dim: 0xb0b3b8, line: 0x5a5d63,
+        head: 0x44474c, head_on: 0x2f5c43, head_ink: 0xf0f0f0, panel: 0x44474c, panel_line: 0x66696f,
+        hover: 0x54575d, on: 0x2f5c43, on_ink: 0x9fe0bb, accent: 0x2ea043, accent_hover: 0x3fb454,
+        accent_ink: 0xffffff, scrollbar: 0x66696f, scrollbar_on: 0x8a8d93, float: 0x44474c,
+        float_line: 0x66696f, sep: 0x5a5d63, bar: 0x383b40, icon_ink: 0xd0d0d0, gridline: 0x54575d }
+}
+
+/// The theme at `i`, 0..4; anything else is white.
+pub fn Theme.at(i: u64) -> Theme {
+    match i { 1 => Theme.dark(), 2 => Theme.midnight(), 3 => Theme.amoled(), 4 => Theme.grey(), _ => Theme.white() }
+}
+
+/// The theme a saved name stands for, or none when the name is unknown.
+pub fn theme_named(name: str) -> Option<u64> {
+    let n = std.text.lower(std.text.trim(name))
+    if n.len == 0 { return .None }
+    for i in 0..5u64 { if n == std.text.lower(THEME_NAMES[i]) { return .Some(i) } }
+    .None
+}

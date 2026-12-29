@@ -1,9 +1,6 @@
 /// Drawing the cells, the headers and everything laid over them.
 namespace ui
 
-const GRIDLINE: u32 = 0xe1e1e1
-const HEAD: u32 = 0xf0f0f0
-const HEAD_ON: u32 = 0xcaead8
 const REFS: [u32; 6] = [0x4472c4, 0xc0504d, 0x7030a0, 0x00803c, 0xd06800, 0x008080]
 
 /// Splits text into lines that fit.
@@ -58,7 +55,7 @@ fn App.cell(mut a: App, r: u64, c: u64, x: i64, y: i64, w: i64, h: i64, k: u64, 
     let px = l.size.to_f64() / 3.0 * z
     let pad = 3.0 * z + l.indent.to_f64() * 9.0 * z
     let room = w.to_f64() - pad - 3.0 * z
-    let color = if l.color == book.NONE { 0 } else { l.color }
+    let color = if l.color == book.NONE { a.th.text } else { l.color }
     let text = ""
     let number = false
     let align = l.halign
@@ -95,7 +92,7 @@ fn App.cell(mut a: App, r: u64, c: u64, x: i64, y: i64, w: i64, h: i64, k: u64, 
             if !a.blank(r, a.cols[i].i) { break }
             let end = a.cols[i].at + a.cols[i].n
             // The gridline under the text goes.
-            if a.b.looks[a.b.sheets[sh].look(r, a.cols[i].i).to_u64()].fill == book.NONE && a.cols[i].at > a.gx && !free { a.p.c.rect(a.cols[i].at - 1, y, 1, h - 1, 0xffffff) }
+            if a.b.looks[a.b.sheets[sh].look(r, a.cols[i].i).to_u64()].fill == book.NONE && a.cols[i].at > a.gx && !free { a.p.c.rect(a.cols[i].at - 1, y, 1, h - 1, a.th.sheet) }
             x1 = end
             if free { free = false; if i + 1 >= edge { break } }
         }
@@ -104,7 +101,7 @@ fn App.cell(mut a: App, r: u64, c: u64, x: i64, y: i64, w: i64, h: i64, k: u64, 
         while head > (x - x0).to_f64() && i > (if k < a.frozen_c { 0 } else { a.frozen_c }) {
             i -= 1
             if !a.blank(r, a.cols[i].i) { break }
-            if a.b.looks[a.b.sheets[sh].look(r, a.cols[i].i).to_u64()].fill == book.NONE { a.p.c.rect(a.cols[i].at + a.cols[i].n - 1, y, 1, h - 1, 0xffffff) }
+            if a.b.looks[a.b.sheets[sh].look(r, a.cols[i].i).to_u64()].fill == book.NONE { a.p.c.rect(a.cols[i].at + a.cols[i].n - 1, y, 1, h - 1, a.th.sheet) }
             x0 = a.cols[i].at
         }
     }
@@ -147,10 +144,10 @@ pub fn App.grid(mut a: App) needs { os.C, std.sys.Fs } {
     let right = if cols.len() > 0 { std.num.min(cols[cols.len() - 1].at + cols[cols.len() - 1].n, a.gr) } else { a.gx }
     let foot = if rows.len() > 0 { std.num.min(rows[rows.len() - 1].at + rows[rows.len() - 1].n, a.gb) } else { a.gy }
     a.p.c.clip(a.gx, a.gy, a.gr - a.gx, a.gb - a.gy)
-    a.p.c.rect(a.gx, a.gy, a.gr - a.gx, a.gb - a.gy, 0xffffff)
+    a.p.c.rect(a.gx, a.gy, a.gr - a.gx, a.gb - a.gy, a.th.sheet)
     if a.b.sheets[sh].gridlines {
-        for s in rows { a.p.c.rect(a.gx, s.at + s.n - 1, right - a.gx, 1, GRIDLINE) }
-        for s in cols { a.p.c.rect(s.at + s.n - 1, a.gy, 1, foot - a.gy, GRIDLINE) }
+        for s in rows { a.p.c.rect(a.gx, s.at + s.n - 1, right - a.gx, 1, a.th.gridline) }
+        for s in cols { a.p.c.rect(s.at + s.n - 1, a.gy, 1, foot - a.gy, a.th.gridline) }
     }
     // Backgrounds first, so that text can run over a neighbour.
     let bare = a.b.looks.len() <= 2
@@ -196,7 +193,7 @@ pub fn App.grid(mut a: App) needs { os.C, std.sys.Fs } {
         if w == 0 { continue }
         let f = a.b.looks[a.b.sheets[sh].look(m.r0, m.c0).to_u64()].fill
         a.p.c.clip(a.gx, a.gy, a.gr - a.gx, a.gb - a.gy)
-        a.p.c.rect(x, y, w - 1, h - 1, if f == book.NONE { 0xffffff } else { f })
+        a.p.c.rect(x, y, w - 1, h - 1, if f == book.NONE { a.th.sheet } else { f })
         a.p.c.unclip()
         // The part scrolled out of view still counts for placing the text.
         let lx = x
@@ -223,8 +220,8 @@ pub fn App.grid(mut a: App) needs { os.C, std.sys.Fs } {
             if l.right != 0 { edge(mut a.p.c, t.at + t.n - 1, s.at - 1, s.n + 1, true, l.right, l.edge) }
         } }
     }
-    if a.frozen_r > 0 { let s = rows[a.frozen_r - 1]; a.p.c.rect(a.gx, s.at + s.n - 1, right - a.gx, 1, 0x9a9a9a) }
-    if a.frozen_c > 0 { let s = cols[a.frozen_c - 1]; a.p.c.rect(s.at + s.n - 1, a.gy, 1, foot - a.gy, 0x9a9a9a) }
+    if a.frozen_r > 0 { let s = rows[a.frozen_r - 1]; a.p.c.rect(a.gx, s.at + s.n - 1, right - a.gx, 1, a.th.line) }
+    if a.frozen_c > 0 { let s = cols[a.frozen_c - 1]; a.p.c.rect(s.at + s.n - 1, a.gy, 1, foot - a.gy, a.th.line) }
     if a.b.sheets[sh].shape.filter is .Some(f) {
         for s in rows { if s.i == f.r0 { for t in cols { if t.i >= f.c0 && t.i <= f.c1 {
             let n = std.num.min(a.p.px(12), s.n - 2)
@@ -234,7 +231,7 @@ pub fn App.grid(mut a: App) needs { os.C, std.sys.Fs } {
             let on = false
             let pc = a.b.sheets[sh].col(t.i)
             for q in a.b.sheets[sh].shape.rules { if q.col == pc { on = true } }
-            a.p.c.panel(x, y, n, n, 2, 0xffffff, 0xb0b0b0)
+            a.p.c.panel(x, y, n, n, 2, a.th.panel, a.th.panel_line)
             a.p.icon(if on { I_FILTERED } else { I_CHEVRON }, ((x + 1).to_f64() / k).round().to_i64(), ((y + 1).to_f64() / k).round().to_i64(), std.num.max(((n - 2).to_f64() / k).to_i64(), 4), false)
             if x > a.gx { a.p.hits.push(Hit { x, y, w: n, h: n, act: Act { c: .FilterMenu, n: t.i } }) }
         } } } }
@@ -273,7 +270,7 @@ fn App.overlay(mut a: App) {
         if a.editing { return }
         a.p.c.frame(x - 1, y - 1, w + 1, h + 1, 2, GREEN)
         let q = a.p.px(5)
-        a.p.c.rect(x + w - 1 - q / 2 - 1, y + h - 1 - q / 2 - 1, q + 2, q + 2, 0xffffff)
+        a.p.c.rect(x + w - 1 - q / 2 - 1, y + h - 1 - q / 2 - 1, q + 2, q + 2, a.th.float)
         a.p.c.rect(x + w - 1 - q / 2, y + h - 1 - q / 2, q, q, GREEN)
     }
     if a.drag is .FillTo { let (fx, fy, fw, fh) = a.box_of(a.fill_to); if fw > 0 { dashes(mut a.p.c, fx - 1, fy - 1, fw + 1, fh + 1, 0x5f6b63) } }
@@ -312,38 +309,38 @@ fn App.heads(mut a: App, rows: Vec<Slot>, cols: Vec<Slot>, right: i64, foot: i64
     let z = a.sel
     let st = a.p.style(0, 11.0)
     let bold = a.p.style(1, 11.0)
-    a.p.c.rect(0, y, a.gr, h, HEAD)
-    a.p.c.rect(0, a.gy, gx, a.gb - a.gy, HEAD)
+    a.p.c.rect(0, y, a.gr, h, a.th.head)
+    a.p.c.rect(0, a.gy, gx, a.gb - a.gy, a.th.head)
     let all_r = z.r0 == 0 && z.r1 >= a.last_row()
     let all_c = z.c0 == 0 && z.c1 >= book.MAX_COL
     a.p.c.clip(gx, y, a.gr - gx, h)
     for s in cols {
         let on = s.i >= z.c0 && s.i <= z.c1
-        if on { a.p.c.rect(s.at - 1, y, s.n, h, if all_r { GREEN } else { HEAD_ON }) }
+        if on { a.p.c.rect(s.at - 1, y, s.n, h, if all_r { GREEN } else { a.th.head_on }) }
         let t = calc.col_name(s.i)
         let f = if on { bold } else { st }
         let w = a.p.fs.width(f, t)
-        let _ = a.p.fs.draw(mut a.p.c, f, s.at.to_f64() + (s.n.to_f64() - w) / 2.0, y + a.p.px(11), t, if on { if all_r { 0xffffff } else { 0x0b5a2f } } else { 0x444444 })
-        a.p.c.rect(s.at + s.n - 1, y + 2, 1, h - 2, 0xc9c9c9)
+        let _ = a.p.fs.draw(mut a.p.c, f, s.at.to_f64() + (s.n.to_f64() - w) / 2.0, y + a.p.px(11), t, if on { if all_r { a.th.accent_ink } else { a.th.on_ink } } else { a.th.head_ink })
+        a.p.c.rect(s.at + s.n - 1, y + 2, 1, h - 2, a.th.line)
         if on { a.p.c.rect(s.at - 1, a.gy - 2, s.n + 1, 2, GREEN) }
     }
     a.p.c.unclip()
     a.p.c.clip(0, a.gy, gx, a.gb - a.gy)
     for s in rows {
         let on = s.i >= z.r0 && s.i <= z.r1
-        if on { a.p.c.rect(0, s.at - 1, gx, s.n, if all_c { GREEN } else { HEAD_ON }) }
+        if on { a.p.c.rect(0, s.at - 1, gx, s.n, if all_c { GREEN } else { a.th.head_on }) }
         let t = "${s.i + 1}"
         let f = if on { bold } else { st }
         let w = a.p.fs.width(f, t)
-        if s.n > a.p.px(7) { let _ = a.p.fs.draw(mut a.p.c, f, (gx.to_f64() - w) / 2.0, s.at + s.n - std.num.max((s.n - a.p.px(7)) / 2, 2), t, if on { if all_c { 0xffffff } else { 0x0b5a2f } } else { 0x444444 }) }
-        a.p.c.rect(2, s.at + s.n - 1, gx - 2, 1, 0xc9c9c9)
+        if s.n > a.p.px(7) { let _ = a.p.fs.draw(mut a.p.c, f, (gx.to_f64() - w) / 2.0, s.at + s.n - std.num.max((s.n - a.p.px(7)) / 2, 2), t, if on { if all_c { a.th.accent_ink } else { a.th.on_ink } } else { a.th.head_ink }) }
+        a.p.c.rect(2, s.at + s.n - 1, gx - 2, 1, a.th.line)
         if on { a.p.c.rect(gx - 2, s.at - 1, 2, s.n + 1, GREEN) }
     }
     a.p.c.unclip()
-    a.p.c.rect(0, a.gy - 1, a.gr, 1, 0xb5b5b5)
-    a.p.c.rect(gx - 1, y, 1, a.gb - y, 0xb5b5b5)
+    a.p.c.rect(0, a.gy - 1, a.gr, 1, a.th.line)
+    a.p.c.rect(gx - 1, y, 1, a.gb - y, a.th.line)
     // The corner selects everything.
     let q = a.p.px(8)
-    for i in 0..q { a.p.c.rect(gx - 4 - i, a.gy - 4 - (q - 1 - i), 1, q - i, if all_r && all_c { GREEN } else { 0xb0b0b0 }) }
+    for i in 0..q { a.p.c.rect(gx - 4 - i, a.gy - 4 - (q - 1 - i), 1, q - i, if all_r && all_c { GREEN } else { a.th.dim }) }
     let _ = right + foot
 }

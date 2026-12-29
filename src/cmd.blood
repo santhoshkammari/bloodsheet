@@ -13,7 +13,7 @@ pub enum Cmd {
     FormatMenu, RowHeight, ColWidth, FitCols, FitRows, HideRows, ShowRows, HideCols, ShowCols, RenameSheet, CopySheet, SheetLeft, SheetRight, HideSheet, ShowSheets
     Sum, SumMenu, FillDown, FillRight, ClearMenu, ClearAll, ClearLooks, ClearCells
     SortMenu, SortUp, SortDown, Filter, Unfilter, Find, Replace, FindMenu, GoTo, SelectAll
-    Gridlines, FreezeMenu, Freeze, FreezeRow, FreezeCol, Unfreeze, ZoomIn, ZoomOut, ZoomSet
+    Gridlines, FreezeMenu, Freeze, FreezeRow, FreezeCol, Unfreeze, ZoomIn, ZoomOut, ZoomSet, ThemeMenu, SetTheme
     FuncMenu, Func, Help
     // Parts of the window that are not commands by name.
     Ribbon, FileMenu, Home, Insert, Formulas, Data, View, Rows, Cols, ToSheet, SheetMenu, SheetList, Commit, Cancel, Search, Field, CellMenu
@@ -105,6 +105,7 @@ pub fn infos() -> Vec<Info> {
         Info { c: .FreezeRow, name: "Freeze top row", keys: "", icon: I_ROW }
         Info { c: .FreezeCol, name: "Freeze first column", keys: "", icon: I_COL }
         Info { c: .Unfreeze, name: "Unfreeze panes", keys: "", icon: I_GRID }
+        Info { c: .ThemeMenu, name: "Theme", keys: "" }
         Info { c: .ZoomIn, name: "Zoom in", keys: "Ctrl+Alt+=", icon: I_ZOOMIN }
         Info { c: .ZoomOut, name: "Zoom out", keys: "Ctrl+Alt+-", icon: I_ZOOMOUT }
         Info { c: .Help, name: "Keyboard shortcuts and about", keys: "F1", icon: I_HELP }
