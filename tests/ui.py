@@ -59,6 +59,15 @@ def structure(a, t):
     b = save_as(a, t + "/structure.xlsx"); w = b.worksheets[0]; print("sheets", b.sheetnames)
     same(w["E1"].value, "=SUM(C2:C6)"); same(w["A3"].value, None); same(w["A4"].value, "Apple"); same(w["C4"].value, 1.5)
 
+def tabs(a, t):
+    # Three sheets, one from the + button; the last tab dragged to the front, a shaky click, then the front one to the end.
+    a.enter("A1", "one"); a.click(155, 671); a.enter("A1", "two"); a.key("shift+F11"); a.enter("A1", "three")
+    a.drag(240, 671, 78, 671); a.shot(f"{SHOTS}/tabs.png"); a.enter("B1", "moved")
+    a.do("mousemove", 170, 671); a.do("mousedown", 1); a.do("mousemove", 173, 671); a.do("mouseup", 1); a.enter("B1", "clicked")
+    a.do("mousemove", 95, 671); a.do("mousedown", 1); a.do("mousemove", 200, 671); a.do("mousemove", 600, 671); a.shot(f"{SHOTS}/tabdrag.png"); a.do("mouseup", 1); a.enter("C1", "last")
+    b = save_as(a, t + "/tabs.xlsx")
+    same([[c.value for c in w[1]] for w in b.worksheets], [["one", "clicked"], ["two"], ["three", "moved", "last"]])
+
 def sorting(a, t):
     table(a); a.goto("A2"); a.click(1153, 79); a.click(1180, 107); a.shot(f"{SHOTS}/sorted.png")
     a.goto("F1"); a.type("1"); a.key("Return"); a.type("2"); a.key("Return"); a.goto("F1:F2"); a.shot(f"{SHOTS}/handle.png"); a.drag(319, 169, 300, 230)
@@ -130,6 +139,6 @@ def run(job):
     return f.__name__, ok, why
 
 if __name__ == "__main__":
-    with ProcessPoolExecutor(6) as ex: res = list(ex.map(run, enumerate([typing, looks, structure, sorting, clipboard, grab, finding, intl])))
+    with ProcessPoolExecutor(6) as ex: res = list(ex.map(run, enumerate([typing, looks, structure, tabs, sorting, clipboard, grab, finding, intl])))
     for n, ok, why in res: print("ok  " if ok else "FAIL", n, why)
     sys.exit(not all(r[1] for r in res))

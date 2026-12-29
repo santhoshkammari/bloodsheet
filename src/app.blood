@@ -109,7 +109,7 @@ pub struct App {
     drag: Drag = .None
     grab: i64 = 0
     grab_i: u64 = 0
-    /// The gap a sheet tab drag aims for, among the visible tabs.
+    /// The sheet a dragged tab would go before; the number of sheets means last.
     tab_at: Option<u64> = .None
     fill_to: book.Area = book.Area { r0: 0, c0: 0, r1: 0, c1: 0 }
     clip: Option<Clip> = .None

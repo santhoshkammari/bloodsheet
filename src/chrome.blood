@@ -243,10 +243,9 @@ fn App.foot(mut a: App, w: i64, h: i64) {
         a.p.icon(i.0, i.1 + 3, y + 5, 12, false)
     }
     let x: i64 = 72
-    let dragging = a.drag is .Tab
-    let at = a.tab_at ?? std.num.min(a.tab_index(a.grab_i), a.b.sheets.len())
-    let j: u64 = 0
-    let last_x: i64 = 72
+    // Where a dragged tab would land, and the tab being drawn, both counted among the visible ones.
+    let at: Option<u64> = if a.tab_at is .Some(g) { .Some(a.tab_index(g)) } else { .None }
+    let j = a.tab_index(a.tab_first)
     for i in a.tab_first..a.b.sheets.len() {
         if a.b.sheets[i].hidden { continue }
         let on = i == sh
@@ -254,22 +253,16 @@ fn App.foot(mut a: App, w: i64, h: i64) {
         let name = if naming { a.lines[TAB].s.clone() } else { a.b.sheets[i].name.clone() }
         let n = a.p.wide(name, 13.0, if on { 1 } else { 0 }) + 22
         if x + n > w - 40 { break }
-        // While a tab is dragged the strip draws around the gap it aims for.
-        if dragging && at == j { a.p.rect(x - 2, y + 1, 2, 20, a.th.accent) }
-        let shown: u64 = if dragging { if i < at { i + 1 } else { i } } else { i }
-        let over = a.p.hit(x, y + 1, n, 21, Act { c: .ToSheet, n: shown })
-        if a.drag is .None || shown == i {
-            let on2 = on || dragging && i == a.grab_i
-            if on2 { a.p.rect(x, y + 1, n, 20, a.th.sheet); a.p.rect(x + 8, y + 18, n - 16, 2, a.th.accent) } else if over { a.p.rect(x, y + 1, n, 20, a.th.hover) }
-            if naming { a.p.field(a.lines[TAB], x + 5, y + 3, n - 6, 15, 13.0, TAB, true) }
-            else { let _ = a.p.text(x + 11, y + 14, name, 13.0, if on2 { 1 } else { 0 }, if on2 { a.th.on_ink } else { a.th.ink }) }
-        }
+        let over = a.p.hit(x, y + 1, n, 21, Act { c: .ToSheet, n: i })
+        if on { a.p.rect(x, y + 1, n, 20, a.th.sheet); a.p.rect(x + 8, y + 18, n - 16, 2, a.th.accent) } else if over { a.p.rect(x, y + 1, n, 20, a.th.hover) }
+        if naming { a.p.field(a.lines[TAB], x + 5, y + 3, n - 6, 15, 13.0, TAB, true) }
+        else { let _ = a.p.text(x + 11, y + 14, name, 13.0, if on { 1 } else { 0 }, if on { a.th.on_ink } else { a.th.ink }) }
+        if at == .Some(j) { a.p.rect(x - 1, y + 1, 2, 20, a.th.accent) }
         a.p.rect(x + n, y + 5, 1, 12, a.th.line)
         x += n + 1
         j += 1
-        last_x = x
     }
-    if dragging && at >= j { a.p.rect(last_x - 1, y + 1, 2, 20, a.th.accent) }
+    if at == .Some(j) { a.p.rect(x - 1, y + 1, 2, 20, a.th.accent) }
     if a.p.hit(x + 6, y + 2, 18, 18, Act { c: .InsertSheet }) { a.p.round(x + 6, y + 2, 18, 18, 3, a.th.hover) }
     a.p.icon(I_PLUS, x + 9, y + 5, 12, false)
     a.status(w, h)
