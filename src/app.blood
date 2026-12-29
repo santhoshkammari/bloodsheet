@@ -14,7 +14,7 @@ pub const GRID: u64 = 255
 @derive(Copy)
 pub struct Slot { i: u64, at: i64, n: i64 }
 
-pub enum Drag { None, Cells, Rows, Cols, WideCol, TallRow, VBar, HBar, FillTo, Text, Point }
+pub enum Drag { None, Cells, Rows, Cols, WideCol, TallRow, VBar, HBar, FillTo, Text, Point, Tab }
 
 /// An open menu. `kind` says which list it shows.
 @derive(Copy)
@@ -109,6 +109,8 @@ pub struct App {
     drag: Drag = .None
     grab: i64 = 0
     grab_i: u64 = 0
+    /// The gap a sheet tab drag aims for, among the visible tabs.
+    tab_at: Option<u64> = .None
     fill_to: book.Area = book.Area { r0: 0, c0: 0, r1: 0, c1: 0 }
     clip: Option<Clip> = .None
     toast: str = ""

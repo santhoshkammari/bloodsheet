@@ -15,7 +15,7 @@ pub fn main() -> u8 {
         if modes.run(args) is .Some(code) { return code }
         let home = std.sys.Env.var("HOME") ?? ""
         let auth = std.sys.Fs.read(std.sys.Env.var("XAUTHORITY") ?? "$home/.Xauthority") catch { _ => Vec<u8>.new() }
-        let w = try { x11.Window.open(std.sys.Env.var("DISPLAY") ?? "", auth, "Bloodsheet", 1366, 700)? } catch {
+        let w = try { x11.Window.open(std.sys.Env.var("DISPLAY") ?? "", auth, "Bloodsheet", 1366, 700, std.sys.Env.var("BLOODSHEET_WINDOW") != .Some("normal"))? } catch {
             x11.NoDisplay { why } => { std.sys.Stdio.eprintln(why); return 1 }
         }
         let k = w.scale()
