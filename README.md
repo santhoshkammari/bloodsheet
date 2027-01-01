@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/santhoshkammari/bloodsheet/stargazers"><img src="https://img.shields.io/github/stars/santhoshkammari/bloodsheet?style=flat" alt="Stars"></a>
   <a href="https://github.com/santhoshkammari/bloodsheet/forks"><img src="https://img.shields.io/github/forks/santhoshkammari/bloodsheet?style=flat" alt="Forks"></a>
-  <a href="https://github.com/santhoshkammari/bloodsheet/watchers"><img src="https://img.shields.io/github/watchers/santhoshkammari/bloodsheet?style=flat" alt="Watchers"></a>
+  <a href="https://hits.sh/github.com/santhoshkammari/bloodsheet/"><img src="https://hits.sh/github.com/santhoshkammari/bloodsheet.svg?label=visits&color=dc1f3a" alt="Visits"></a>
   <a href="https://github.com/santhoshkammari/bloodsheet/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/santhoshkammari/bloodsheet/ci.yml?label=CI" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat" alt="License: MIT"></a>
 </p>
